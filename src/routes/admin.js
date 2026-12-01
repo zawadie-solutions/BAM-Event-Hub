@@ -10,6 +10,7 @@ const availability = require('../services/availability');
 const bookings = require('../services/bookings');
 const rsvp = require('../services/rsvp');
 const gcal = require('../services/gcal');
+const jobs = require('../services/jobs');
 const oneshop = require('../services/oneshop');
 const { audit } = require('../services/audit');
 const storetime = require('../services/storetime');
@@ -84,12 +85,29 @@ r.get('/auth/me', requireUser, async (req, res) => {
 
 // Google OAuth callback comes back as a browser redirect (GET) with the signed state.
 r.get('/admin/google/callback', requireUser, async (req, res) => {
-  if (req.query.error) return res.redirect('/admin/#/settings?google=denied');
-  const s = await gcal.handleCallback(String(req.query.code || ''), String(req.query.state || ''));
-  assertStore(req.user, s.storeId);
-  if (s.userId !== req.user.id) throw new u.HttpError(403, 'Sign-in mismatch');
-  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'gcal.connected', entity: 'store', entityId: s.storeId });
-  res.redirect(`/admin/#/settings?store=${s.storeId}&google=connected`);
+  // Always return to Settings with a readable result instead of a bare JSON error page.
+  const fail = (msg) => {
+    console.warn(`[gcal] connect failed for user ${req.user.id}: ${msg}`);
+    res.redirect('/admin/#/settings?google=error&msg=' + encodeURIComponent(String(msg).slice(0, 200)));
+  };
+  if (req.query.error) return fail(req.query.error === 'access_denied' ? 'Google access was not allowed.' : `Google returned: ${req.query.error}`);
+  try {
+    const st = u.verify(String(req.query.state || ''));
+    if (!st) return fail('The Google sign-in link expired. Please click Connect again.');
+    if (st.userId !== req.user.id) return fail('You were signed in as a different user when Google sent you back.');
+    assertStore(req.user, st.storeId);
+    const s = await gcal.handleCallback(String(req.query.code || ''), String(req.query.state || ''));
+    await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'gcal.connected', entity: 'store', entityId: s.storeId });
+    // Push parties that were booked before the calendar was connected.
+    const upcoming = await db.query("SELECT id FROM bookings WHERE store_id=? AND status='confirmed' AND party_date >= UTC_DATE() - INTERVAL 1 DAY", [s.storeId]);
+    const jobIds = [];
+    for (const b of upcoming) jobIds.push(await jobs.enqueue('gcal.upsert', { bookingId: b.id }));
+    jobs.kick(jobIds);
+    console.log(`[gcal] store ${s.storeId} connected by user ${req.user.id}; queued ${jobIds.length} upcoming parties`);
+    res.redirect(`/admin/#/settings?store=${s.storeId}&google=connected`);
+  } catch (e) {
+    fail(e.message);
+  }
 });
 
 r.use('/admin', requireUser);

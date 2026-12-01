@@ -418,6 +418,7 @@
     const hours = Object.fromEntries(s.hours.map((h) => [h.weekday, h]));
     $('#view').innerHTML = `
       ${params.get('google') === 'connected' ? '<div class="notice ok" style="margin-bottom:16px">Google Calendar connected.</div>' : ''}
+      ${params.get('google') === 'error' ? `<div class="notice error" style="margin-bottom:16px"><b>Google Calendar was not connected.</b> ${esc(params.get('msg') || 'Please try again.')}</div>` : ''}
       ${!$('#storeSel').value && stores.length > 1 ? `<div class="notice" style="margin-bottom:16px">Showing <b>${esc(s.name)}</b>. Pick a store at the top right to edit another.</div>` : ''}
       <div class="grid grid-2" style="align-items:start">
         <form class="card stack-sm" id="sf">

@@ -54,7 +54,11 @@ small, .muted { color: var(--muted); }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--text); }
 .brand:hover { text-decoration: none; }
-.logo { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #2563eb, #7c3aed 60%, #db2777); display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 13px; }
+.logo-img { display: block; height: 44px; width: auto; flex-shrink: 0; }
+.brand-sub { font-size: 15px; font-weight: 700; color: var(--muted, #64748b); padding-left: 10px; border-left: 1px solid var(--border, #e2e8f0); white-space: nowrap; }
+.topbar .btn { white-space: nowrap; }
+@media (max-width: 900px) { .topbar .hide-sm { display: none; } }
+@media (max-width: 560px) { .logo-img { height: 36px; } }
 .pillnav { display: flex; gap: 4px; background: var(--surface); padding: 5px; border-radius: 999px; box-shadow: var(--shadow); overflow-x: auto; max-width: 100%; }
 .pillnav a { padding: 7px 14px; border-radius: 999px; color: var(--muted); font-weight: 550; font-size: 14px; white-space: nowrap; }
 .pillnav a:hover { text-decoration: none; color: var(--text); }

@@ -39,12 +39,15 @@ const config = {
   },
 
   email: {
+    // Resend (preferred when RESEND_API_KEY is set). SMTP below is kept as a fallback.
+    resendApiKey: env.RESEND_API_KEY || '',
     host: env.SMTP_HOST || '',
     port: Number(env.SMTP_PORT || 465),
     secure: bool(env.SMTP_SECURE, true),
     user: env.SMTP_USER || '',
     pass: env.SMTP_PASS || '',
     from: env.MAIL_FROM || '',
+    replyTo: env.MAIL_REPLY_TO || '',
   },
 
   sms: {

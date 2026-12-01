@@ -23,7 +23,7 @@ Follows the Zawadie Hostinger Build Stack Standard v1.0. Uses **1 of the 5 Node.
    - `NODE_ENV=production`, `APP_BASE_URL=https://<domain>`, `APP_SECRET` (48+ random chars)
    - `DB_*`
    - `PAYMENTS_MODE=stripe`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`
-   - `SMTP_*` (Hostinger mailbox, e.g. `events@<domain>`), `MAIL_FROM`
+   - `RESEND_API_KEY`, `MAIL_FROM` (on a domain verified in Resend), optional `MAIL_REPLY_TO`; `SMTP_*` (Hostinger mailbox) is only a fallback when no Resend key is set
    - `TWILIO_*`
    - `GOOGLE_CLIENT_ID/SECRET`
    - `ONESHOP_MODE=disabled` until API access is validated (contacts queue up and sync later)

@@ -570,7 +570,7 @@
       <div class="grid grid-2" style="align-items:start">
         <section class="card"><h2 style="margin-bottom:8px">Services</h2><div class="list">
           <div class="item"><span>Payments</span><span class="chip ${s.payments === 'stripe' ? 'green' : 'amber'}">${s.payments === 'stripe' ? 'Stripe' : 'Test mode (mock)'}</span></div>
-          ${ok(s.email, 'Email (Hostinger SMTP)')}${ok(s.sms, 'SMS (Twilio)')}${ok(s.google, 'Google Calendar app')}
+          ${ok(s.email, 'Email (' + (s.emailProvider === 'resend' ? 'Resend' : 'SMTP') + ')')}${ok(s.sms, 'SMS (Twilio)')}${ok(s.google, 'Google Calendar app')}
           <div class="item"><span>OneShop</span><span class="chip ${s.oneshop === 'live' ? 'green' : 'amber'}">${s.oneshop}</span></div>
         </div></section>
         <section class="card"><h2 style="margin-bottom:8px">OneShop contact sync</h2><div class="list">

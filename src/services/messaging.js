@@ -1,4 +1,4 @@
-// Email: Hostinger mailbox SMTP via Nodemailer (approved stack).
+// Email: Resend REST API when RESEND_API_KEY is set; otherwise Hostinger mailbox SMTP via Nodemailer.
 // SMS:   Twilio REST API over HTTPS (external provider, allowed by the stack).
 // When a channel is not configured (local development) the message is stored with status
 // 'logged' and printed, so the full flow can be tested without sending anything.
@@ -16,6 +16,33 @@ function mailer() {
     });
   }
   return transporter;
+}
+
+function resendConfigured() {
+  return !!config.email.resendApiKey;
+}
+
+// Sends through Resend's REST API. Returns the Resend message id.
+async function sendViaResend({ to, subject, text, html, messageId }) {
+  const from = config.email.from || config.email.user;
+  if (!from) throw new Error('MAIL_FROM is required when using Resend (must be on a domain verified in Resend)');
+  const payload = { from, to: Array.isArray(to) ? to : [to], subject, text };
+  if (html) payload.html = html;
+  if (config.email.replyTo) payload.reply_to = config.email.replyTo;
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.email.resendApiKey}`,
+      'Content-Type': 'application/json',
+      // Prevents a duplicate email if the same send is retried.
+      'Idempotency-Key': `bam-msg-${messageId}`,
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.message || `Resend HTTP ${res.status}`);
+  return body.id;
 }
 
 function smsConfigured() {
@@ -37,6 +64,16 @@ async function finish(id, status, providerId = null, error = null) {
 // logText: what is stored in the messages table (use it to keep secrets such as reset links out of the DB).
 async function sendEmail({ to, subject, text, html, bookingId, guestId, purpose, logText }) {
   const id = await record({ channel: 'email', to, subject, text: logText || text, bookingId, guestId, purpose });
+  if (resendConfigured()) {
+    try {
+      const resendId = await sendViaResend({ to, subject, text, html, messageId: id });
+      await finish(id, 'sent', resendId);
+      return { id, status: 'sent' };
+    } catch (err) {
+      await finish(id, 'failed', null, err.message);
+      throw err;
+    }
+  }
   const t = mailer();
   if (!t) {
     console.log(`[email:logged] to=${to} subject="${subject}"\n${text}\n`);
@@ -102,4 +139,4 @@ function htmlEmail({ title, lines = [], button }) {
   </div></body></html>`;
 }
 
-module.exports = { sendEmail, sendSms, htmlEmail, smsConfigured };
+module.exports = { sendEmail, sendSms, htmlEmail, smsConfigured, resendConfigured };

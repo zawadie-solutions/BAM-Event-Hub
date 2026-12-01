@@ -467,7 +467,7 @@ r.get('/admin/reports/parties.csv', async (req, res) => {
 r.get('/admin/integrations', requireCorporate, async (_req, res) => {
   res.json({
     payments: config.payments.mode, oneshop: oneshop.mode(), google: gcal.enabled(),
-    email: !!config.email.host, sms: require('../services/messaging').smsConfigured(),
+    email: !!(config.email.resendApiKey || config.email.host), emailProvider: config.email.resendApiKey ? 'resend' : (config.email.host ? 'smtp' : 'log-only'), sms: require('../services/messaging').smsConfigured(),
     jobs: await db.query("SELECT type, status, COUNT(*) AS n FROM jobs WHERE created_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY) GROUP BY type, status ORDER BY type"),
     failedJobs: await db.query("SELECT id, type, attempts, last_error, created_at FROM jobs WHERE status='failed' ORDER BY id DESC LIMIT 25"),
     webhookErrors: await db.query('SELECT provider, event_type, error, created_at FROM webhook_events WHERE error IS NOT NULL ORDER BY id DESC LIMIT 25'),

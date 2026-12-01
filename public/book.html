@@ -5,23 +5,26 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Book a Party · BAM Events Hub</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:ital,wght@0,500;0,600;0,700;0,800;1,600;1,700;1,800&display=swap">
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body>
-  <div class="container">
+  <div class="site-head"><div class="container">
     <header class="topbar">
       <a class="brand" href="/"><img class="logo-img" src="/assets/logo.png" alt="Bricks &amp; Minifigs" width="151" height="44"> <span class="brand-sub">Events Hub</span></a>
       <a class="btn ghost sm" href="/">Change store</a>
     </header>
+  </div></div>
+  <div class="container" style="padding-top:24px">
 
     <div id="cancelled" class="notice warn" hidden style="margin-bottom:16px">Payment was cancelled, so your time was not booked. You can try again below.</div>
 
     <div class="split" style="padding-bottom:40px">
       <section class="stack">
-        <div>
-          <h1 id="storeName">Book a party</h1>
-          <p class="muted" id="storeAddr"></p>
+        <div class="page-head">
+          <img class="thumb" src="/assets/img/kid-smile.jpg" alt="" width="64" height="64">
+          <div><h1 id="storeName">Book a party</h1>
+          <p class="muted" id="storeAddr"></p></div>
         </div>
         <div class="steps" id="steps">
           <span data-s="1" class="on"><b>1</b>Package</span>
@@ -77,11 +80,11 @@
       </section>
 
       <aside class="card summary">
-        <div class="hero-img"></div>
+        <div class="photo"><img src="/assets/img/party-packages.jpg" alt="" width="655" height="664"></div>
         <h2 id="sumPkg">Your party</h2>
         <p class="muted" id="sumWhen" style="margin:4px 0 12px">Pick a package and time</p>
         <div id="sumLines"></div>
-        <button class="btn dark lg block" id="checkout" style="margin-top:16px" disabled>Continue to payment</button>
+        <button class="btn lg block" id="checkout" style="margin-top:16px" disabled>Continue to payment</button>
         <p class="hint" style="text-align:center;margin-top:10px" id="holdHint">Secure payment. Your time is held while you pay.</p>
       </aside>
     </div>

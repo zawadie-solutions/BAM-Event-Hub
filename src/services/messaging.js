@@ -87,14 +87,18 @@ async function sendSms({ to, text, bookingId, guestId, purpose }) {
 // Minimal branded HTML wrapper for emails.
 function htmlEmail({ title, lines = [], button }) {
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  return `<!doctype html><html><body style="margin:0;background:#f3f5f9;font-family:Arial,Helvetica,sans-serif;color:#111827">
+  // Brand colours: BAM yellow #ffce02, red #e61c3d, navy #00395f. The logo loads from the live site.
+  return `<!doctype html><html><body style="margin:0;background:#f5f7fa;font-family:Arial,Helvetica,sans-serif;color:#13293d">
   <div style="max-width:560px;margin:0 auto;padding:24px">
-    <div style="font-weight:700;font-size:14px;color:#2563eb;margin-bottom:12px">${esc(config.brandName)}</div>
-    <div style="background:#fff;border-radius:16px;padding:28px">
-      <h1 style="font-size:20px;margin:0 0 16px">${esc(title)}</h1>
+    <div style="margin-bottom:14px"><img src="${esc(config.baseUrl)}/assets/logo.png" alt="${esc(config.brandName)}" width="138" height="40" style="display:block;border:0;height:40px;width:auto"></div>
+    <div style="background:#fff;border-radius:16px;overflow:hidden;border-top:6px solid #ffce02">
+      <div style="padding:28px">
+      <h1 style="font-size:21px;margin:0 0 16px;color:#00395f;font-style:italic">${esc(title)}</h1>
       ${lines.map((l) => `<p style="font-size:15px;line-height:1.5;margin:0 0 10px">${esc(l)}</p>`).join('')}
-      ${button ? `<p style="margin:24px 0 0"><a href="${esc(button.url)}" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:600">${esc(button.label)}</a></p>` : ''}
+      ${button ? `<p style="margin:24px 0 0"><a href="${esc(button.url)}" style="display:inline-block;background:#e61c3d;color:#fff;text-decoration:none;padding:13px 22px;border-radius:10px;font-weight:700">${esc(button.label)}</a></p>` : ''}
+      </div>
     </div>
+    <p style="font-size:12px;color:#98a4b0;margin:16px 4px 0">Sent by ${esc(config.brandName)} on behalf of your local Bricks &amp; Minifigs store.</p>
   </div></body></html>`;
 }
 

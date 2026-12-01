@@ -6,12 +6,18 @@
   <meta name="robots" content="noindex">
   <title>Store Dashboard · BAM Events Hub</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:ital,wght@0,500;0,600;0,700;0,800;1,600;1,700;1,800&display=swap">
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body>
   <!-- Sign in -->
-  <main id="login" class="narrow" hidden style="max-width:420px;padding-top:10vh">
+  <main id="login" class="auth" hidden>
+    <div class="auth-art">
+      <span class="eyebrow" style="align-self:flex-start">Store team</span>
+      <h2 style="margin-top:14px">Every party, one place.</h2>
+      <p>Bookings, payments, RSVPs and reports for your Bricks &amp; Minifigs store.</p>
+    </div>
+    <div class="auth-form"><div style="width:100%;max-width:420px">
     <form class="card stack" id="loginForm">
       <a class="brand" href="/"><img class="logo-img" src="/assets/logo.png" alt="Bricks &amp; Minifigs" width="151" height="44"> <span class="brand-sub">Events Hub</span></a>
       <div><h1 style="font-size:22px">Store sign in</h1><p class="muted" style="font-size:14px">Store owners and BAM corporate team.</p></div>
@@ -29,11 +35,12 @@
       <button class="btn lg block" id="forgotBtn" type="submit">Email me a reset link</button>
       <p style="text-align:center;font-size:14px"><a href="#" id="backLogin">Back to sign in</a></p>
     </form>
+    </div></div>
   </main>
 
   <!-- App -->
   <div id="app" hidden>
-    <div class="container">
+    <div class="site-head"><div class="container">
       <header class="topbar">
         <a class="brand" href="#/dashboard"><img class="logo-img" src="/assets/logo.png" alt="Bricks &amp; Minifigs" width="151" height="44"><span class="hide-sm brand-sub">Events Hub</span></a>
         <nav class="pillnav" id="nav">
@@ -50,6 +57,8 @@
           <button class="btn ghost sm" id="logout">Sign out</button>
         </div>
       </header>
+    </div></div>
+    <div class="container" style="padding-top:18px">
       <div class="row between" style="margin:6px 0 18px">
         <h1 id="pageTitle">Overview</h1>
         <div class="row">

@@ -87,8 +87,8 @@
     const oneshopNote = d.oneshopMode === 'disabled' ? 'Connect OneShop to track' : d.oneshopMode === 'mock' ? 'Sample data (OneShop mock mode)' : `${k.matchedCustomers} matched customers`;
     $('#view').innerHTML = `
       <div class="grid grid-4">
-        ${kpi('Upcoming parties', k.upcoming, `${k.bookedLast7} booked in the last 7 days`, '🎈', 'var(--primary-50)')}
-        ${kpi('Parties this month', k.thisMonth, `${k.cancelled30} cancelled in the last 30 days`, '📅', 'var(--purple-50)')}
+        ${kpi('Upcoming parties', k.upcoming, `${k.bookedLast7} booked in the last 7 days`, '🎈', 'var(--yellow-50)')}
+        ${kpi('Parties this month', k.thisMonth, `${k.cancelled30} cancelled in the last 30 days`, '📅', 'var(--sky-50)')}
         ${kpi('Kids RSVP\'d yes', k.upcomingKids, `${k.upcomingAccepted} of ${k.upcomingInvited} families replied yes`, '✅', 'var(--green-50)')}
         <div class="kpi highlight"><div class="label">Tracked attendee spend · 90 days <span class="icon" style="background:rgba(255,255,255,.15)">💲</span></div>
           <div class="value">${money0(k.trackedRevenue90Cents)}</div><div class="sub">${esc(oneshopNote)}</div></div>
@@ -376,7 +376,7 @@
         <a class="btn ghost" style="margin-left:auto" href="/api${withStore('/admin/reports/parties.csv?' + q)}">Download CSV</a>
       </form></div>
       <div class="grid grid-4">
-        ${kpi('Parties booked', tot.parties || 0, `${tot.completed || 0} completed · ${tot.cancelled || 0} cancelled`, '🎈', 'var(--primary-50)')}
+        ${kpi('Parties booked', tot.parties || 0, `${tot.completed || 0} completed · ${tot.cancelled || 0} cancelled`, '🎈', 'var(--yellow-50)')}
         ${kpi('Party fees collected', money0(tot.fees_cents), 'Booking payments only', '💳', 'var(--green-50)')}
         ${kpi('RSVP response rate', pct(tot.responded, tot.invited), `${tot.accepted || 0} yes of ${tot.invited || 0} invited`, '✉️', 'var(--amber-50)')}
         ${kpi('Rewards opt-ins', tot.rewards_opt_ins || 0, `${pct(tot.rewards_opt_ins, tot.contacts)} of ${tot.contacts || 0} contacts collected`, '⭐', 'var(--purple-50)')}

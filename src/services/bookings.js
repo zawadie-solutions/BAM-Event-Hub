@@ -8,6 +8,7 @@ const { slotsForDate } = require('./availability');
 const jobs = require('./jobs');
 const { audit } = require('./audit');
 const contacts = require('./contacts');
+const storetime = require('./storetime');
 
 function priceFor(store, pkg, expectedGuests) {
   const extra = Math.max(0, expectedGuests - pkg.included_guests) * pkg.extra_guest_cents;
@@ -82,7 +83,7 @@ async function create(input, { staffUser = null } = {}) {
       [ref, store.id, pkg.id, date, slot.start, slot.end, isStaff ? 'confirmed' : 'hold',
         ...(isStaff ? [] : [config.holdMinutes]),
         childName, childAge, expectedGuests, notes, price.total, price.dueNow,
-        isStaff ? (input.paymentStatus === 'paid' ? 'paid' : 'unpaid') : 'unpaid',
+        'unpaid',
         manageToken, rsvpDeadline(store, date), isStaff ? 'staff' : 'online', staffUser ? staffUser.id : null]
     );
     const bookingId = ins.insertId;
@@ -91,6 +92,15 @@ async function create(input, { staffUser = null } = {}) {
       storeId: store.id, bookingId, role: 'organizer', ...organizer,
     }, { ip: input._ip, userAgent: input._ua });
     await conn.query('UPDATE bookings SET organizer_contact_id=? WHERE id=?', [contactId, bookingId]);
+
+    // Staff bookings: money taken at the counter is recorded as a real in-store payment.
+    if (isStaff) {
+      const taken = input.paymentStatus === 'paid' ? price.total : input.paymentStatus === 'deposit' ? price.dueNow : 0;
+      if (taken > 0) {
+        await insertInStorePayment(conn, bookingId, taken);
+        await recomputePaid(conn, bookingId);
+      }
+    }
 
     await audit({ userId: staffUser?.id, actor: staffUser ? `user:${staffUser.id}` : 'organizer', action: isStaff ? 'booking.created_by_staff' : 'booking.hold_created', entity: 'booking', entityId: bookingId, details: { date, start: slot.start, store: store.id } }, conn);
 
@@ -112,6 +122,40 @@ async function afterConfirmJobs(conn, bookingId, organizerContactId) {
   return ids;
 }
 
+async function insertInStorePayment(conn, bookingId, amountCents) {
+  await conn.query(
+    "INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, status) VALUES (?, 'in_store', ?, ?, 'succeeded')",
+    [bookingId, 'in_store_' + u.token().slice(0, 20), amountCents]);
+}
+
+// Recalculate paid_cents / payment_status from the payments table (single source of truth).
+async function recomputePaid(conn, bookingId) {
+  const [[b]] = await conn.query('SELECT total_cents, payment_status FROM bookings WHERE id=?', [bookingId]);
+  const [[sum]] = await conn.query(
+    "SELECT COALESCE(SUM(amount_cents - refunded_cents),0) AS paid, SUM(refunded_cents) AS refunded FROM payments WHERE booking_id=? AND status IN ('succeeded','partially_refunded','refunded')",
+    [bookingId]);
+  const paid = Number(sum.paid);
+  const refunded = Number(sum.refunded || 0);
+  const status = paid >= b.total_cents ? 'paid' : paid > 0 ? (refunded ? 'partially_refunded' : 'deposit_paid') : (refunded ? 'refunded' : 'unpaid');
+  await conn.query('UPDATE bookings SET paid_cents=?, payment_status=? WHERE id=?', [paid, status, bookingId]);
+  return { paid, status, balance: Math.max(0, b.total_cents - paid) };
+}
+
+// Staff records a balance/deposit paid at the store counter.
+async function recordInStorePayment(bookingId, amountCents, user) {
+  return db.tx(async (conn) => {
+    const [[b]] = await conn.query('SELECT * FROM bookings WHERE id=? FOR UPDATE', [bookingId]);
+    if (!b) throw new u.HttpError(404, 'Booking not found');
+    if (!['confirmed', 'completed'].includes(b.status)) throw new u.HttpError(400, 'Payments can only be recorded for confirmed parties');
+    const balance = b.total_cents - b.paid_cents;
+    if (amountCents < 1 || amountCents > balance) throw new u.HttpError(400, `Amount must be between $0.01 and the balance (${u.money(balance)})`);
+    await insertInStorePayment(conn, bookingId, amountCents);
+    const r = await recomputePaid(conn, bookingId);
+    await audit({ userId: user.id, actor: `user:${user.id}`, action: 'payment.recorded_in_store', entity: 'booking', entityId: bookingId, details: { amountCents } }, conn);
+    return r;
+  });
+}
+
 /**
  * Called from the verified payment webhook (or the dev mock). Idempotent.
  */
@@ -129,16 +173,10 @@ async function markPaid({ bookingId, provider, providerRef, providerPaymentId, a
        ON DUPLICATE KEY UPDATE status='succeeded', provider_payment_id=VALUES(provider_payment_id), amount_cents=VALUES(amount_cents)`,
       [bookingId, provider, providerRef, providerPaymentId, amountCents]
     );
-    const [[sum]] = await conn.query(
-      "SELECT COALESCE(SUM(amount_cents - refunded_cents),0) AS paid FROM payments WHERE booking_id=? AND status IN ('succeeded','partially_refunded')",
-      [bookingId]
-    );
-    const paid = Number(sum.paid);
-    const payStatus = paid >= b.total_cents ? 'paid' : paid > 0 ? 'deposit_paid' : 'unpaid';
+    const { paid, status: payStatus } = await recomputePaid(conn, bookingId);
 
     if (b.status === 'confirmed' || b.status === 'completed') {
-      await conn.query('UPDATE bookings SET paid_cents=?, payment_status=? WHERE id=?', [paid, payStatus, bookingId]);
-      return { jobIds: [], confirmed: true };
+      return { jobIds: [], confirmed: true }; // e.g. balance payment, or webhook replay
     }
 
     // Hold may have expired while the parent was paying: re-check capacity excluding itself.
@@ -204,12 +242,27 @@ async function expireHolds() {
   return res.affectedRows;
 }
 
-// Mark parties as completed the day after they happen (for reporting).
+// Mark parties as completed once the party date has passed in the store's own timezone.
 async function completePast() {
-  const [res] = await db.pool.query(
-    "UPDATE bookings SET status='completed' WHERE status='confirmed' AND party_date < DATE(UTC_TIMESTAMP()) - INTERVAL 1 DAY"
-  );
-  return res.affectedRows;
+  let n = 0;
+  for (const s of await storetime.storeDates()) {
+    const [res] = await db.pool.query(
+      "UPDATE bookings SET status='completed' WHERE store_id=? AND status='confirmed' AND party_date < ?", [s.id, s.today]);
+    n += res.affectedRows;
+  }
+  return n;
+}
+
+// Confirmed parties within the next `days` days (store-local) that have not had a reminder yet.
+async function dueForReminder(days = 2) {
+  const out = [];
+  for (const s of await storetime.storeDates()) {
+    const rows = await db.query(
+      `SELECT id FROM bookings WHERE store_id=? AND status='confirmed' AND reminder_sent_at IS NULL AND party_date BETWEEN ? AND ?`,
+      [s.id, s.today, u.addDays(s.today, days)]);
+    out.push(...rows.map((r) => r.id));
+  }
+  return out;
 }
 
 async function byManageToken(tokenValue) {
@@ -222,4 +275,4 @@ async function byManageToken(tokenValue) {
      WHERE b.manage_token=?`, [tokenValue]);
 }
 
-module.exports = { create, markPaid, cancel, reschedule, expireHolds, completePast, priceFor, byManageToken };
+module.exports = { create, markPaid, recordInStorePayment, recomputePaid, cancel, reschedule, expireHolds, completePast, dueForReminder, priceFor, byManageToken };

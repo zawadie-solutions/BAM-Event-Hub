@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Choose a New Password · BAM Events Hub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <main class="narrow" style="max-width:420px;padding-top:10vh">
+    <form class="card stack" id="resetForm" novalidate>
+      <a class="brand" href="/"><span class="logo">BAM</span> Events Hub</a>
+      <div><h1 style="font-size:22px">Choose a new password</h1><p class="muted" style="font-size:14px">At least 10 characters. You'll be signed out on other devices.</p></div>
+      <div class="field" style="margin:0"><label for="pw1">New password</label><input id="pw1" type="password" autocomplete="new-password" minlength="10" required></div>
+      <div class="field" style="margin:0"><label for="pw2">Repeat new password</label><input id="pw2" type="password" autocomplete="new-password" minlength="10" required></div>
+      <div id="msg" class="notice error" hidden></div>
+      <button class="btn lg block" id="resetBtn" type="submit">Save new password</button>
+    </form>
+    <div class="card stack" id="done" hidden>
+      <h1 style="font-size:22px">Password updated</h1>
+      <p class="muted">You can now sign in with your new password.</p>
+      <a class="btn lg block" href="/admin/">Go to sign in</a>
+    </div>
+  </main>
+  <script src="/assets/common.js"></script>
+  <script src="/assets/reset.js"></script>
+</body>
+</html>

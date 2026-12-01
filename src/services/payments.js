@@ -11,13 +11,20 @@ function client() {
   return stripe;
 }
 
+// Starts a payment for a booking: the deposit/full amount for a new booking (hold), or the
+// remaining balance for an already-confirmed party.
 async function startCheckout(booking) {
+  const isBalance = booking.status === 'confirmed';
+  const amount = isBalance ? booking.total_cents - booking.paid_cents : booking.due_now_cents;
+  if (amount <= 0) throw Object.assign(new Error('Nothing left to pay for this party'), { status: 409 });
+  const label = isBalance ? 'Balance' : amount < booking.total_cents ? 'Deposit' : 'Full payment';
+
   if (config.payments.mode === 'mock') {
-    const ref = 'mock_' + booking.reference;
+    const ref = `mock_${booking.reference}_${isBalance ? 'bal' + Date.now() : 'initial'}`;
     await db.query(
       `INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, status) VALUES (?,?,?,?, 'pending')
-       ON DUPLICATE KEY UPDATE amount_cents=VALUES(amount_cents)`, [booking.id, 'mock', ref, booking.due_now_cents]);
-    return { url: `${config.baseUrl}/pay-mock.html?b=${booking.manage_token}` };
+       ON DUPLICATE KEY UPDATE amount_cents=VALUES(amount_cents)`, [booking.id, 'mock', ref, amount]);
+    return { url: `${config.baseUrl}/pay-mock.html?b=${booking.manage_token}&p=${encodeURIComponent(ref)}` };
   }
   const s = client();
   const session = await s.checkout.sessions.create({
@@ -28,25 +35,25 @@ async function startCheckout(booking) {
       quantity: 1,
       price_data: {
         currency: config.payments.currency,
-        unit_amount: booking.due_now_cents,
+        unit_amount: amount,
         product_data: {
           name: `${booking.package_name} - ${booking.child_name}'s party`,
-          description: `${booking.store_name} · ${booking.party_date} ${String(booking.start_time).slice(0, 5)}${booking.due_now_cents < booking.total_cents ? ' · Deposit' : ''}`,
+          description: `${booking.store_name} · ${booking.party_date} ${String(booking.start_time).slice(0, 5)} · ${label}`,
         },
       },
     }],
-    metadata: { booking_id: String(booking.id), reference: booking.reference },
+    metadata: { booking_id: String(booking.id), reference: booking.reference, kind: isBalance ? 'balance' : 'initial' },
     payment_intent_data: { metadata: { booking_id: String(booking.id), reference: booking.reference } },
     // Stripe requires >= 30 min; the slot hold is longer (BOOKING_HOLD_MINUTES) so payment can't outlive the hold.
     expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
     success_url: `${config.baseUrl}/party.html?b=${booking.manage_token}&paid=1`,
-    cancel_url: `${config.baseUrl}/book.html?store=${booking.store_id}&cancelled=1`,
+    cancel_url: isBalance ? `${config.baseUrl}/party.html?b=${booking.manage_token}` : `${config.baseUrl}/book.html?store=${booking.store_id}&cancelled=1`,
   });
   await db.query(
     "INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, status) VALUES (?, 'stripe', ?, ?, 'pending')",
-    [booking.id, session.id, booking.due_now_cents]
+    [booking.id, session.id, amount]
   );
-  await db.query("UPDATE bookings SET status=IF(status='hold','pending_payment',status), payment_status='pending' WHERE id=?", [booking.id]);
+  if (!isBalance) await db.query("UPDATE bookings SET status=IF(status='hold','pending_payment',status), payment_status='pending' WHERE id=?", [booking.id]);
   return { url: session.url };
 }
 
@@ -80,10 +87,10 @@ async function handleStripeWebhook(rawBody, signature) {
       const pay = await db.one("SELECT * FROM payments WHERE provider='stripe' AND provider_payment_id=?", [obj.payment_intent]);
       if (pay) {
         const status = obj.amount_refunded >= obj.amount ? 'refunded' : 'partially_refunded';
-        await db.query('UPDATE payments SET refunded_cents=?, status=? WHERE id=?', [obj.amount_refunded, status, pay.id]);
-        await db.query(
-          `UPDATE bookings b SET paid_cents=(SELECT COALESCE(SUM(amount_cents-refunded_cents),0) FROM payments WHERE booking_id=b.id AND status IN ('succeeded','partially_refunded')),
-             payment_status=? WHERE id=?`, [status, pay.booking_id]);
+        await db.tx(async (conn) => {
+          await conn.query('UPDATE payments SET refunded_cents=?, status=? WHERE id=?', [obj.amount_refunded, status, pay.id]);
+          await bookings.recomputePaid(conn, pay.booking_id);
+        });
         await audit({ actor: 'webhook', action: 'payment.refunded', entity: 'booking', entityId: pay.booking_id, details: { refunded: obj.amount_refunded } });
       }
     }
@@ -96,9 +103,16 @@ async function handleStripeWebhook(rawBody, signature) {
 }
 
 // Local development only: simulates a successful payment.
-async function completeMock(booking) {
+async function completeMock(booking, ref) {
   if (config.payments.mode !== 'mock' || config.isProd) throw Object.assign(new Error('Mock payments disabled'), { status: 403 });
-  return bookings.markPaid({ bookingId: booking.id, provider: 'mock', providerRef: 'mock_' + booking.reference, providerPaymentId: null, amountCents: booking.due_now_cents });
+  const p = await db.one("SELECT * FROM payments WHERE booking_id=? AND provider='mock' AND provider_ref=?", [booking.id, String(ref || '')]);
+  if (!p) throw Object.assign(new Error('Payment not found'), { status: 404 });
+  return bookings.markPaid({ bookingId: booking.id, provider: 'mock', providerRef: p.provider_ref, providerPaymentId: null, amountCents: p.amount_cents });
 }
 
-module.exports = { startCheckout, handleStripeWebhook, completeMock };
+// What a pending mock payment is for (shown on the dev test checkout page).
+async function mockPayment(booking, ref) {
+  return db.one("SELECT provider_ref, amount_cents, status FROM payments WHERE booking_id=? AND provider='mock' AND provider_ref=?", [booking.id, String(ref || '')]);
+}
+
+module.exports = { startCheckout, handleStripeWebhook, completeMock, mockPayment };

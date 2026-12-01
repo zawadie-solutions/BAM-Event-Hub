@@ -34,8 +34,9 @@ async function finish(id, status, providerId = null, error = null) {
     [status, providerId, error ? String(error).slice(0, 500) : null, status, id]);
 }
 
-async function sendEmail({ to, subject, text, html, bookingId, guestId, purpose }) {
-  const id = await record({ channel: 'email', to, subject, text, bookingId, guestId, purpose });
+// logText: what is stored in the messages table (use it to keep secrets such as reset links out of the DB).
+async function sendEmail({ to, subject, text, html, bookingId, guestId, purpose, logText }) {
+  const id = await record({ channel: 'email', to, subject, text: logText || text, bookingId, guestId, purpose });
   const t = mailer();
   if (!t) {
     console.log(`[email:logged] to=${to} subject="${subject}"\n${text}\n`);

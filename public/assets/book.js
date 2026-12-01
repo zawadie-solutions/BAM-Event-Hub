@@ -62,7 +62,7 @@
   });
 
   // ---------------- calendar ----------------
-  function ym(d) { return d.toISOString().slice(0, 7); }
+  function ym(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
   async function loadMonth() {
     const [y, m] = state.month.split('-').map(Number);
     $('#monthLabel').textContent = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -73,7 +73,7 @@
   function renderCalendar() {
     const [y, m] = state.month.split('-').map(Number);
     const first = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = BAM.todayLocal();
     let html = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d) => `<div class="dow">${d}</div>`).join('');
     for (let i = 0; i < first; i++) html += '<div></div>';
     for (const d of state.monthData) {
@@ -92,7 +92,7 @@
   });
   function shiftMonth(n) {
     const [y, m] = state.month.split('-').map(Number);
-    state.month = ym(new Date(Date.UTC(y, m - 1 + n, 1)));
+    state.month = ym(new Date(y, m - 1 + n, 1));
     loadMonth();
   }
   $('#prev').addEventListener('click', () => shiftMonth(-1));

@@ -2,7 +2,7 @@
 (function () {
   const { api, esc, money, money0, fmtDate, fmtShort, fmtTime, fmtTimeShort, $, $$, toast, chip, initials, busy, ago } = BAM;
   let me = null, stores = [], ctx = { oneshopMode: 'disabled', googleEnabled: false };
-  const today = new Date().toISOString().slice(0, 10);
+  const today = BAM.todayLocal();
   const isCorp = () => me && me.role === 'corporate_admin';
   const storeParam = () => ($('#storeSel').value ? `storeId=${$('#storeSel').value}` : '');
   const withStore = (path) => path + (path.includes('?') ? '&' : '?') + storeParam();
@@ -33,6 +33,19 @@
     try { await api('/auth/login', { method: 'POST', body: { email: $('#email').value, password: $('#password').value } }); $('#password').value = ''; await boot(); }
     catch (er) { $('#loginErr').textContent = er.message; $('#loginErr').hidden = false; }
     busy($('#loginBtn'), false);
+  });
+  $('#forgotLink').addEventListener('click', (e) => { e.preventDefault(); $('#loginForm').hidden = true; $('#forgotForm').hidden = false; $('#fEmail').value = $('#email').value; $('#fEmail').focus(); });
+  $('#backLogin').addEventListener('click', (e) => { e.preventDefault(); $('#forgotForm').hidden = true; $('#loginForm').hidden = false; });
+  $('#forgotForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    busy($('#forgotBtn'), true, 'Sending…');
+    try {
+      await api('/auth/forgot', { method: 'POST', body: { email: $('#fEmail').value } });
+      $('#forgotMsg').className = 'notice ok';
+      $('#forgotMsg').textContent = 'If that email belongs to an active account, a reset link is on its way. It expires in 60 minutes.';
+    } catch (er) { $('#forgotMsg').className = 'notice error'; $('#forgotMsg').textContent = er.message; }
+    $('#forgotMsg').hidden = false;
+    busy($('#forgotBtn'), false);
   });
   $('#logout').addEventListener('click', async () => { await api('/auth/logout', { method: 'POST', body: {} }); location.hash = ''; location.reload(); });
   $('#storeSel').addEventListener('change', () => { try { localStorage.setItem('bam.store', $('#storeSel').value); } catch (_) { /* ignore */ } route(); });
@@ -224,13 +237,7 @@
 
         <div class="card stack-sm">
           <h3>Party-day details</h3>
-          <div class="grid grid-2">
-            <div class="field" style="margin:0"><label for="att">Head-count on the day</label><input id="att" type="number" min="0" value="${b.attended_count ?? ''}"></div>
-            <div class="field" style="margin:0"><label for="pay">Payment status</label><select id="pay">
-              ${['unpaid', 'deposit_paid', 'paid'].map((s) => `<option value="${s}"${b.payment_status === s ? ' selected' : ''}>${s.replace('_', ' ')}</option>`).join('')}
-              ${!['unpaid', 'deposit_paid', 'paid'].includes(b.payment_status) ? `<option selected value="">${esc(b.payment_status)}</option>` : ''}</select>
-              <div class="hint">Use for balances paid in store.</div></div>
-          </div>
+          <div class="field" style="margin:0"><label for="att">Head-count on the day</label><input id="att" type="number" min="0" value="${b.attended_count ?? ''}" style="max-width:200px"></div>
           <div class="field" style="margin:0"><label for="sn">Staff notes</label><textarea id="sn">${esc(b.staff_notes || '')}</textarea></div>
           <div class="row"><button class="btn" id="saveB">Save</button></div>
         </div>
@@ -243,8 +250,12 @@
         </div>` : ''}
 
         <div class="card stack-sm">
-          <h3>Payments</h3>
-          ${d.payments.length ? d.payments.map((p) => `<div class="row between"><span>${esc(p.provider)} · ${ago(p.created_at)}</span><span>${chip(p.status)} <b>${money(p.amount_cents)}</b>${p.refunded_cents ? ` <span class="muted">(−${money(p.refunded_cents)})</span>` : ''}</span></div>`).join('') : '<p class="muted">No payments recorded.</p>'}
+          <div class="row between"><h3>Payments</h3><span>${chip(b.payment_status)} <b>${money(b.paid_cents)}</b> <span class="muted">of ${money(b.total_cents)}</span></span></div>
+          ${['confirmed', 'completed'].includes(b.status) && b.total_cents > b.paid_cents ? `
+          <div class="notice warn">Balance due: <b>${money(b.total_cents - b.paid_cents)}</b></div>
+          <div class="row"><input id="ipAmt" type="number" step="0.01" min="0.01" max="${((b.total_cents - b.paid_cents) / 100).toFixed(2)}" value="${((b.total_cents - b.paid_cents) / 100).toFixed(2)}" style="width:140px" aria-label="Amount paid in store ($)">
+            <button class="btn secondary" id="ipBtn">Record in-store payment</button></div>` : ''}
+          ${d.payments.length ? d.payments.map((p) => `<div class="row between"><span>${esc({ in_store: 'In store', stripe: 'Online (Stripe)', mock: 'Online (test)' }[p.provider] || p.provider)} · ${ago(p.created_at)}</span><span>${chip(p.status)} <b>${money(p.amount_cents)}</b>${p.refunded_cents ? ` <span class="muted">(−${money(p.refunded_cents)})</span>` : ''}</span></div>`).join('') : '<p class="muted">No payments recorded.</p>'}
         </div>
         <div class="card stack-sm">
           <h3>Messages sent</h3>
@@ -264,10 +275,16 @@
       busy(e.currentTarget, true);
       try {
         const body = { staff_notes: $('#sn').value, attended_count: $('#att').value === '' ? null : Number($('#att').value) };
-        if ($('#pay').value) body.payment_status = $('#pay').value;
         await api('/admin/bookings/' + b.id, { method: 'PATCH', body }); toast('Saved');
       } catch (er) { toast(er.message, 'error'); }
       busy(e.currentTarget, false);
+    };
+    if ($('#ipBtn')) $('#ipBtn').onclick = async (e) => {
+      const cents = Math.round(Number($('#ipAmt').value) * 100);
+      if (!(cents > 0)) return toast('Enter an amount', 'error');
+      busy(e.currentTarget, true);
+      try { await api(`/admin/bookings/${b.id}/payments`, { method: 'POST', body: { amount_cents: cents } }); toast(`Recorded ${money(cents)}`); openBooking(b.id); refreshBehind(); }
+      catch (er) { toast(er.message, 'error'); busy(e.currentTarget, false); }
     };
     if (active) {
       const loadTimes = async () => {
@@ -314,7 +331,7 @@
             <div class="field"><label>Parent mobile</label><input name="organizerPhone" type="tel"></div>
           </div>
           <div class="field"><label>Parent email</label><input name="organizerEmail" type="email"></div>
-          <div class="field"><label>Payment</label><select name="paymentStatus"><option value="unpaid">Not paid yet (collect in store)</option><option value="paid">Paid in full in store</option></select></div>
+          <div class="field"><label>Payment</label><select name="paymentStatus"><option value="unpaid">Not paid yet (collect in store)</option><option value="deposit">Deposit paid in store</option><option value="paid">Paid in full in store</option></select></div>
           <div class="field"><label>Notes</label><textarea name="notes"></textarea></div>
           <label class="check strong"><input type="checkbox" name="rewardsOptIn"><span>Parent agreed to join BAM Rewards (read them the notice: “${esc(store.notices.rewards)}”)</span></label>
           <div id="nbErr" class="notice error" hidden></div>

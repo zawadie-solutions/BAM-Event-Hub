@@ -28,6 +28,8 @@
     if (s < 86400) return Math.floor(s / 3600) + ' h ago';
     return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   };
+  // Local calendar date (not UTC) - avoids showing 'tomorrow' in US evenings.
+  const todayLocal = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const qs = (k) => new URLSearchParams(location.search).get(k);
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -60,5 +62,5 @@
     else { btn.disabled = false; if (btn.dataset.label) btn.innerHTML = btn.dataset.label; }
   }
 
-  window.BAM = { api, esc, money, money0, fmtDate, fmtShort, fmtTime, fmtTimeShort, ago, qs, $, $$, toast, chip, initials, busy };
+  window.BAM = { todayLocal, api, esc, money, money0, fmtDate, fmtShort, fmtTime, fmtTimeShort, ago, qs, $, $$, toast, chip, initials, busy };
 })();

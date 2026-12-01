@@ -81,6 +81,9 @@ async function demo(storeIds) {
     const [c] = await db.pool.query("INSERT INTO contacts (store_id, booking_id, role, name, email, phone, rewards_opt_in, oneshop_status) VALUES (?,?,'organizer',?,?,?,1,'pending')",
       [storeId, b.insertId, org, `${org.split(' ')[0].toLowerCase()}.${k}@example.com`, `+1555010${String(1000 + k).slice(-4)}`]);
     await db.query('UPDATE bookings SET organizer_contact_id=? WHERE id=?', [c.insertId, b.insertId]);
+    // Every paid amount must be backed by a payment row (the payments table is the source of truth).
+    await db.query("INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, status) VALUES (?, 'mock', ?, ?, 'succeeded')",
+      [b.insertId, 'demo_' + b.insertId, status === 'completed' ? pkg.price_cents : pkg.deposit_cents]);
     for (let g = 0; g < 8; g++) {
       const statusG = ['accepted', 'accepted', 'accepted', 'declined', 'invited', 'accepted', 'invited', 'accepted'][(g + k) % 8];
       const parent = parents[(g + k + 1) % parents.length];

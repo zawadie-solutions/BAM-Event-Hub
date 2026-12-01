@@ -19,6 +19,15 @@
       <div class="field" style="margin:0"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div>
       <div id="loginErr" class="notice error" hidden></div>
       <button class="btn lg block" id="loginBtn" type="submit">Sign in</button>
+      <p style="text-align:center;font-size:14px"><a href="#" id="forgotLink">Forgot your password?</a></p>
+    </form>
+    <form class="card stack" id="forgotForm" hidden>
+      <a class="brand" href="/"><span class="logo">BAM</span> Events Hub</a>
+      <div><h1 style="font-size:22px">Reset your password</h1><p class="muted" style="font-size:14px">Enter your work email and we'll send you a link to choose a new password.</p></div>
+      <div class="field" style="margin:0"><label for="fEmail">Email</label><input id="fEmail" type="email" autocomplete="username" required></div>
+      <div id="forgotMsg" class="notice" hidden></div>
+      <button class="btn lg block" id="forgotBtn" type="submit">Email me a reset link</button>
+      <p style="text-align:center;font-size:14px"><a href="#" id="backLogin">Back to sign in</a></p>
     </form>
   </main>
 

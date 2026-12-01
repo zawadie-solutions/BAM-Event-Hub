@@ -12,6 +12,7 @@ const rsvp = require('../services/rsvp');
 const gcal = require('../services/gcal');
 const oneshop = require('../services/oneshop');
 const { audit } = require('../services/audit');
+const storetime = require('../services/storetime');
 
 const r = express.Router();
 
@@ -28,6 +29,47 @@ r.post('/auth/login', loginLimiter, async (req, res) => {
   req.session.userId = user.id;
   await db.query('UPDATE users SET last_login_at=UTC_TIMESTAMP() WHERE id=?', [user.id]);
   await audit({ userId: user.id, actor: `user:${user.id}`, action: 'auth.login', entity: 'user', entityId: user.id });
+  res.json({ ok: true });
+});
+
+// ---- Forgotten password: emailed one-time link, valid 60 minutes.
+const resetLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many requests. Try again in 15 minutes.' } });
+const sha256 = (s) => require('crypto').createHash('sha256').update(String(s)).digest('hex');
+
+r.post('/auth/forgot', resetLimiter, async (req, res) => {
+  const email = u.email(req.body.email, { required: true });
+  const user = await db.one('SELECT id, name, email FROM users WHERE email=? AND is_active=1', [email]);
+  if (user) {
+    const t = u.token();
+    await db.query('INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?,?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 60 MINUTE))', [user.id, sha256(t)]);
+    const link = `${config.baseUrl}/admin/reset.html?t=${t}`;
+    const lines = [`Hi ${user.name}, we received a request to reset your ${config.brandName} password.`, 'This link works once and expires in 60 minutes. If you did not ask for this, you can ignore this email.'];
+    await require('../services/messaging').sendEmail({
+      to: user.email, purpose: 'password_reset', subject: `Reset your ${config.brandName} password`,
+      text: `${lines.join('\n')}\n\n${link}`, logText: `${lines.join('\n')}\n\n[reset link withheld]`,
+      html: require('../services/messaging').htmlEmail({ title: 'Reset your password', lines, button: { label: 'Choose a new password', url: link } }),
+    }).catch((e) => console.error('[auth] reset email failed', e.message));
+    await audit({ userId: user.id, actor: 'anonymous', action: 'auth.reset_requested', entity: 'user', entityId: user.id });
+  }
+  // Same answer whether or not the account exists (no account enumeration).
+  res.json({ ok: true });
+});
+
+r.post('/auth/reset', resetLimiter, async (req, res) => {
+  const t = String(req.body.token || '');
+  const password = String(req.body.password || '');
+  if (password.length < 10) throw new u.HttpError(400, 'Password must be at least 10 characters');
+  const row = await db.one(
+    'SELECT pr.id, pr.user_id FROM password_resets pr JOIN users us ON us.id=pr.user_id WHERE pr.token_hash=? AND pr.used_at IS NULL AND pr.expires_at > UTC_TIMESTAMP() AND us.is_active=1',
+    [sha256(t)]);
+  if (!row) throw new u.HttpError(400, 'This reset link is invalid or has expired. Please request a new one.');
+  await db.tx(async (conn) => {
+    await conn.query('UPDATE users SET password_hash=? WHERE id=?', [await bcrypt.hash(password, 12), row.user_id]);
+    await conn.query('UPDATE password_resets SET used_at=UTC_TIMESTAMP() WHERE user_id=? AND used_at IS NULL', [row.user_id]);
+    // Sign the user out everywhere.
+    await conn.query("DELETE FROM sessions WHERE JSON_VALID(data) AND JSON_EXTRACT(data, '$.userId') = ?", [row.user_id]);
+    await audit({ userId: row.user_id, actor: `user:${row.user_id}`, action: 'auth.password_reset', entity: 'user', entityId: row.user_id }, conn);
+  });
   res.json({ ok: true });
 });
 
@@ -284,11 +326,17 @@ r.patch('/admin/bookings/:id', async (req, res) => {
   const f = {};
   if (req.body.staff_notes !== undefined) f.staff_notes = u.str(req.body.staff_notes, { max: 4000 });
   if (req.body.attended_count !== undefined) f.attended_count = req.body.attended_count === null || req.body.attended_count === '' ? null : u.int(req.body.attended_count, { min: 0, max: 500, name: 'Attendance' });
-  if (req.body.payment_status !== undefined && ['unpaid', 'deposit_paid', 'paid'].includes(req.body.payment_status)) f.payment_status = req.body.payment_status; // in-store payments
   if (!Object.keys(f).length) throw new u.HttpError(400, 'Nothing to update');
   await db.pool.query('UPDATE bookings SET ? WHERE id=?', [f, b.id]);
   await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'booking.updated', entity: 'booking', entityId: b.id, details: f });
   res.json({ ok: true });
+});
+
+// Record money taken at the store counter (deposit balance, cash, card terminal).
+r.post('/admin/bookings/:id/payments', async (req, res) => {
+  const b = await bookingForUser(req);
+  const amount = u.int(req.body.amount_cents, { min: 1, max: 10_000_000, name: 'Amount' });
+  res.status(201).json(await bookings.recordInStorePayment(b.id, amount, req.user));
 });
 
 r.post('/admin/bookings/:id/cancel', async (req, res) => {
@@ -314,19 +362,23 @@ r.patch('/admin/guests/:gid/attendance', async (req, res) => {
 // ------------------------------------------------------------------ dashboard & reports
 r.get('/admin/dashboard', async (req, res) => {
   const ids = inList(storeFilter(req));
-  const today = new Date().toISOString().slice(0, 10);
-  const monthStart = today.slice(0, 8) + '01';
+  // "today" and "this month" are per store (each store's own timezone).
+  const sd = await storetime.storeDates(ids);
+  const today = storetime.dateExpr('store_id', sd);
+  const month = storetime.dateExpr('store_id', sd, { mode: 'month' });
   const k = await db.one(
     `SELECT
-       SUM(status IN ('confirmed') AND party_date >= ?) AS upcoming,
-       SUM(status IN ('confirmed','completed') AND party_date >= ? AND party_date < DATE_ADD(?, INTERVAL 1 MONTH)) AS this_month,
+       SUM(status IN ('confirmed') AND party_date >= ${today.sql}) AS upcoming,
+       SUM(status IN ('confirmed','completed') AND party_date >= ${month.sql} AND party_date < DATE_ADD(${month.sql}, INTERVAL 1 MONTH)) AS this_month,
        SUM(status IN ('confirmed','completed') AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)) AS booked_last_7,
        SUM(status = 'cancelled' AND cancelled_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)) AS cancelled_30,
-       COALESCE(SUM(IF(status IN ('confirmed','completed') AND party_date >= ? AND party_date < DATE_ADD(?, INTERVAL 1 MONTH), paid_cents, 0)),0) AS fees_this_month
-     FROM bookings WHERE store_id IN (?)`, [today, monthStart, monthStart, monthStart, monthStart, ids]);
+       COALESCE(SUM(IF(status IN ('confirmed','completed') AND party_date >= ${month.sql} AND party_date < DATE_ADD(${month.sql}, INTERVAL 1 MONTH), paid_cents, 0)),0) AS fees_this_month
+     FROM bookings WHERE store_id IN (?)`,
+    [...today.params, ...month.params, ...month.params, ...month.params, ...month.params, ids]);
+  const todayB = storetime.dateExpr('b.store_id', sd);
   const g = await db.one(
     `SELECT COUNT(*) AS invited, SUM(g.status='accepted') AS accepted, COALESCE(SUM(IF(g.status='accepted', g.kids_count,0)),0) AS kids
-     FROM guests g JOIN bookings b ON b.id=g.booking_id WHERE b.store_id IN (?) AND b.status='confirmed' AND b.party_date >= ?`, [ids, today]);
+     FROM guests g JOIN bookings b ON b.id=g.booking_id WHERE b.store_id IN (?) AND b.status='confirmed' AND b.party_date >= ${todayB.sql}`, [ids, ...todayB.params]);
   const attr = await oneshop.attribution({ storeIds: ids });
   res.json({
     kpis: {

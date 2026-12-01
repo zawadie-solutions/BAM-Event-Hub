@@ -16,13 +16,11 @@ const LOCK = 'bam_cron_jobs';
     const expired = await bookings.expireHolds();
     const completed = await bookings.completePast();
 
-    // Reminders 2 days before the party (once).
-    const due = await db.query(
-      `SELECT id FROM bookings WHERE status='confirmed' AND reminder_sent_at IS NULL
-       AND party_date BETWEEN DATE(UTC_TIMESTAMP()) AND DATE(UTC_TIMESTAMP()) + INTERVAL 2 DAY`);
-    for (const b of due) {
-      await jobs.enqueue('notify.reminder', { bookingId: b.id });
-      await db.query('UPDATE bookings SET reminder_sent_at=UTC_TIMESTAMP() WHERE id=?', [b.id]);
+    // Reminders up to 2 days before the party (once), using each store's local date.
+    const due = await bookings.dueForReminder(2);
+    for (const id of due) {
+      await jobs.enqueue('notify.reminder', { bookingId: id });
+      await db.query('UPDATE bookings SET reminder_sent_at=UTC_TIMESTAMP() WHERE id=?', [id]);
     }
 
     let total = { ok: 0, fail: 0 };

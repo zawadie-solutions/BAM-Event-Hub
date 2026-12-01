@@ -16,7 +16,9 @@
   function renderBanner() {
     const b = $('#banner');
     if (party.status === 'confirmed') {
-      b.innerHTML = qs('paid') ? '<div class="notice ok"><b>You\'re booked!</b> A confirmation is on its way. Next, invite your guests below.</div>' : '';
+      if (!qs('paid')) b.innerHTML = '';
+      else if (guests.length && party.paidCents >= party.totalCents) b.innerHTML = '<div class="notice ok"><b>Payment received.</b> Your party is paid in full.</div>';
+      else b.innerHTML = '<div class="notice ok"><b>You\'re booked!</b> A confirmation is on its way. Next, invite your guests below.</div>';
     } else if (party.status === 'hold' || party.status === 'pending_payment') {
       b.innerHTML = `<div class="notice warn">We're waiting for payment confirmation. This usually takes a few seconds… <button class="btn sm" id="payAgain" style="margin-left:8px">Finish payment</button></div>`;
       $('#payAgain').addEventListener('click', async () => {
@@ -37,10 +39,16 @@
         <div class="item"><span class="muted">Package</span><b>${esc(party.packageName)}</b></div>
         <div class="item"><span class="muted">Kids planned</span><b>${party.expectedGuests}</b></div>
         <div class="item"><span class="muted">Payment</span><span>${chip(party.paymentStatus)} <b style="margin-left:6px">${money(party.paidCents)}</b> <span class="muted">of ${money(party.totalCents)}</span></span></div>
+        ${party.status === 'confirmed' && party.totalCents > party.paidCents ? `<div class="item"><span class="muted">Balance due</span><span><b>${money(party.totalCents - party.paidCents)}</b> <button class="btn sm" id="payBalance" style="margin-left:8px">Pay balance now</button></span></div>` : ''}
         ${party.rsvpDeadline ? `<div class="item"><span class="muted">RSVP by</span><b>${fmtDate(party.rsvpDeadline)}</b></div>` : ''}
         ${party.storePhone ? `<div class="item"><span class="muted">Store phone</span><a href="tel:${esc(party.storePhone)}">${esc(party.storePhone)}</a></div>` : ''}
       </div>`;
     $$('#notify button').forEach((b) => b.classList.toggle('on', b.dataset.v === party.notifyChannel));
+    if ($('#payBalance')) $('#payBalance').onclick = async (e) => {
+      busy(e.currentTarget, true);
+      try { const r = await api(`/public/party/${t}/pay`, { method: 'POST', body: {} }); location.href = r.url; }
+      catch (er) { busy(e.currentTarget, false); toast(er.message, 'error'); }
+    };
     const active = ['confirmed', 'hold', 'pending_payment'].includes(party.status);
     $('#addCard').hidden = !active;
     $('#addSubmit').textContent = party.status === 'confirmed' ? 'Add guests & send invitations' : 'Add guests (invitations go out once payment is confirmed)';
@@ -100,6 +108,37 @@
     load(false);
   });
   $('#addRow').addEventListener('click', () => addRows(1));
+
+  // Paste a list (from a spreadsheet, notes app or contacts): "Name, phone and/or email" per line.
+  function parseList(text) {
+    return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+      const parts = line.split(/\t|,|;/).map((x) => x.trim()).filter(Boolean);
+      const g = { childName: '', phone: '', email: '' };
+      for (const p of parts) {
+        if (!g.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p)) g.email = p;
+        else if (!g.phone && (p.match(/\d/g) || []).length >= 10 && /^[\d\s()+.-]+$/.test(p)) g.phone = p;
+        else if (!g.childName) g.childName = p;
+      }
+      return g;
+    }).filter((g) => g.childName || g.phone || g.email);
+  }
+  $('#pasteToggle').addEventListener('click', () => { $('#pasteBox').hidden = !$('#pasteBox').hidden; if (!$('#pasteBox').hidden) $('#pasteText').focus(); });
+  $('#pasteApply').addEventListener('click', () => {
+    const list = parseList($('#pasteText').value);
+    if (!list.length) { $('#pasteHint').textContent = 'Nothing to add yet.'; return; }
+    // Fill empty rows first, then add rows as needed.
+    const empty = $$('.guest-row').filter((r) => !$$('input', r).some((i) => i.value.trim()));
+    list.forEach((g, i) => {
+      let row = empty[i];
+      if (!row) { addRows(1); row = $$('.guest-row').pop(); }
+      row.querySelector('[name=childName]').value = g.childName;
+      row.querySelector('[name=phone]').value = g.phone;
+      row.querySelector('[name=email]').value = g.email;
+    });
+    const missing = list.filter((g) => !g.childName || (!g.phone && !g.email)).length;
+    $('#pasteHint').textContent = `${list.length} guest${list.length === 1 ? '' : 's'} added below.${missing ? ` ${missing} need a name or contact - please check.` : ' Review, then send.'}`;
+    $('#pasteText').value = '';
+  });
   $('#addForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const err = $('#addError'); err.hidden = true;

@@ -1,4 +1,5 @@
 const path = require('path');
+const fs = require('fs/promises');
 const express = require('express');
 const helmet = require('helmet');
 const session = require('express-session');
@@ -8,6 +9,9 @@ const db = require('./db');
 require('./services/handlers'); // register background job handlers
 const { loadUser, requireJson } = require('./middleware/auth');
 const { HttpError } = require('./util');
+
+// Changes on every deploy/restart (or set ASSET_VERSION explicitly, e.g. to the git commit).
+const ASSET_VERSION = process.env.ASSET_VERSION || `${require('../package.json').version}-${Date.now().toString(36)}`;
 
 function createApp() {
   const app = express();
@@ -35,6 +39,7 @@ function createApp() {
   app.use(express.json({ limit: '200kb' }));
 
   const store = new MySQLStore({ clearExpired: true, checkExpirationInterval: 15 * 60_000, expiration: 12 * 3600_000, createDatabaseTable: true }, db.pool);
+  app.locals.sessionStore = store; // lets tests/shutdown stop its cleanup timer
   app.use(session({
     name: 'bam.sid', secret: config.appSecret, store, resave: false, saveUninitialized: false, rolling: true,
     cookie: { httpOnly: true, sameSite: 'lax', secure: config.baseUrl.startsWith('https://'), maxAge: 12 * 3600_000 },
@@ -51,8 +56,30 @@ function createApp() {
   app.use('/api', require('./routes/admin'));
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
 
-  // Static frontend (no build step; served by Node, cached by Hostinger CDN).
-  app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'], maxAge: config.isProd ? '1h' : 0 }));
+  // Static frontend (no build step). HTML pages are served with every /assets/*.css|js URL
+  // stamped with ?v=<version>, so a deploy is picked up immediately while the assets
+  // themselves can be cached for a long time by browsers and the Hostinger CDN.
+  const PUBLIC = path.join(__dirname, '..', 'public');
+  const htmlCache = new Map();
+  app.use(async (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    let p;
+    try { p = decodeURIComponent(req.path); } catch (_) { return next(); }
+    if (p.endsWith('/')) p += 'index.html';
+    else if (!path.extname(p)) p += '.html';
+    if (!p.endsWith('.html')) return next();
+    const file = path.join(PUBLIC, p);
+    if (!file.startsWith(PUBLIC + path.sep)) return next();
+    let html = config.isProd ? htmlCache.get(file) : null;
+    if (!html) {
+      try { html = await fs.readFile(file, 'utf8'); } catch (_) { return next(); }
+      html = html.replace(/(\/assets\/[\w./-]+\.(?:css|js))(?=["'])/g, `$1?v=${ASSET_VERSION}`);
+      htmlCache.set(file, html);
+    }
+    res.set('Cache-Control', 'no-cache');
+    res.type('html').send(html);
+  });
+  app.use(express.static(PUBLIC, { maxAge: config.isProd ? '30d' : 0 }));
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, _next) => {

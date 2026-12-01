@@ -1,0 +1,157 @@
+// Public API: parent booking flow, organizer party page (secret link), guest RSVP (secret link).
+const express = require('express');
+const rateLimit = require('express-rate-limit');
+const db = require('../db');
+const u = require('../util');
+const config = require('../config');
+const availability = require('../services/availability');
+const bookings = require('../services/bookings');
+const payments = require('../services/payments');
+const rsvp = require('../services/rsvp');
+const { NOTICES } = require('../services/contacts');
+
+const r = express.Router();
+const writeLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false });
+
+async function storeOr404(id) {
+  const s = await db.one('SELECT * FROM stores WHERE id=? AND is_active=1', [u.int(id, { min: 1, name: 'store' })]);
+  if (!s) throw new u.HttpError(404, 'Store not found');
+  return s;
+}
+
+r.get('/stores', async (_req, res) => {
+  res.json(await db.query('SELECT id, name, slug, address, phone FROM stores WHERE is_active=1 ORDER BY name'));
+});
+
+r.get('/stores/:id', async (req, res) => {
+  const s = await storeOr404(req.params.id);
+  const packages = await db.query(
+    'SELECT id, name, description, price_cents, deposit_cents, included_guests, extra_guest_cents, max_guests FROM packages WHERE store_id=? AND is_active=1 ORDER BY sort_order, price_cents', [s.id]);
+  res.json({
+    id: s.id, name: s.name, address: s.address, phone: s.phone, timezone: s.timezone,
+    partyMinutes: s.party_minutes, paymentMode: s.payment_mode, maxAdvanceDays: s.max_advance_days, packages,
+    currency: config.payments.currency, notices: NOTICES,
+  });
+});
+
+r.get('/stores/:id/month', async (req, res) => {
+  const s = await storeOr404(req.params.id);
+  const m = String(req.query.m || '');
+  if (!/^\d{4}-\d{2}$/.test(m)) throw new u.HttpError(400, 'm must be YYYY-MM');
+  res.json(await availability.monthAvailability(s, m));
+});
+
+r.get('/stores/:id/slots', async (req, res) => {
+  const s = await storeOr404(req.params.id);
+  const day = await availability.slotsForDate(db.pool, s, String(req.query.date || ''));
+  // Parents only see whether a slot is open, not how many spaces remain.
+  res.json({ ...day, slots: day.slots.filter((x) => x.remaining > 0).map(({ start, end }) => ({ start, end })) });
+});
+
+r.post('/bookings', writeLimiter, async (req, res) => {
+  const result = await bookings.create({ ...req.body, _ip: req.ip, _ua: req.get('user-agent') });
+  const b = await bookings.byManageToken(result.manageToken);
+  const checkout = await payments.startCheckout(b);
+  res.status(201).json({ reference: result.reference, manageToken: result.manageToken, checkoutUrl: checkout.url, price: result.price, holdMinutes: config.holdMinutes });
+});
+
+// ---------------- Organizer party page (secret link, no login) ----------------
+async function partyOr404(t) {
+  const b = await bookings.byManageToken(t);
+  if (!b) throw new u.HttpError(404, 'Party not found');
+  return b;
+}
+function partyView(b) {
+  return {
+    reference: b.reference, status: b.status, storeName: b.store_name, storeAddress: b.store_address, storePhone: b.store_phone,
+    packageName: b.package_name, childName: b.child_name, childAge: b.child_age, date: b.party_date,
+    start: u.hhmm(b.start_time), end: u.hhmm(b.end_time), expectedGuests: b.expected_guests,
+    totalCents: b.total_cents, paidCents: b.paid_cents, dueNowCents: b.due_now_cents, paymentStatus: b.payment_status,
+    rsvpDeadline: b.rsvp_deadline, notifyChannel: b.notify_channel, organizerName: b.organizer_name,
+    holdExpiresAt: b.hold_expires_at,
+  };
+}
+
+r.get('/party/:token', async (req, res) => {
+  const b = await partyOr404(req.params.token);
+  res.json({ party: partyView(b), counts: await rsvp.counts(b.id), guests: await rsvp.list(b.id) });
+});
+
+// Lightweight endpoint the party page polls for live counts (no WebSockets on this hosting).
+r.get('/party/:token/counts', async (req, res) => {
+  const b = await partyOr404(req.params.token);
+  res.set('Cache-Control', 'no-store');
+  res.json({ status: b.status, paymentStatus: b.payment_status, counts: await rsvp.counts(b.id), guests: await rsvp.list(b.id) });
+});
+
+r.patch('/party/:token', writeLimiter, async (req, res) => {
+  const b = await partyOr404(req.params.token);
+  const ch = String(req.body.notifyChannel || '');
+  if (!['email', 'sms', 'both', 'none'].includes(ch)) throw new u.HttpError(400, 'Invalid notification setting');
+  await db.query('UPDATE bookings SET notify_channel=? WHERE id=?', [ch, b.id]);
+  res.json({ ok: true });
+});
+
+r.post('/party/:token/guests', writeLimiter, async (req, res) => {
+  const b = await partyOr404(req.params.token);
+  if (['cancelled', 'expired'].includes(b.status)) throw new u.HttpError(400, 'This party is not active');
+  const added = await rsvp.addGuests(b, Array.isArray(req.body.guests) ? req.body.guests : [req.body]);
+  let sent = 0;
+  if (req.body.sendNow && b.status === 'confirmed') sent = await rsvp.sendInvites(b);
+  res.status(201).json({ added, sent });
+});
+
+r.delete('/party/:token/guests/:id', async (req, res) => {
+  const b = await partyOr404(req.params.token);
+  await rsvp.removeGuest(b, u.int(req.params.id, { min: 1 }));
+  res.json({ ok: true });
+});
+
+r.post('/party/:token/invite', writeLimiter, async (req, res) => {
+  const b = await partyOr404(req.params.token);
+  const ids = Array.isArray(req.body.guestIds) ? req.body.guestIds.map((x) => u.int(x, { min: 1 })) : null;
+  const n = await rsvp.sendInvites(b, { guestIds: ids, resend: !!req.body.resend });
+  res.json({ queued: n });
+});
+
+r.post('/party/:token/pay', writeLimiter, async (req, res) => {
+  const b = await partyOr404(req.params.token);
+  if (!['hold', 'pending_payment'].includes(b.status) || !b.hold_expires_at || new Date(b.hold_expires_at) < new Date()) {
+    throw new u.HttpError(409, 'This reservation has expired. Please choose a time again.');
+  }
+  res.json(await payments.startCheckout(b));
+});
+
+r.post('/party/:token/mock-pay', async (req, res) => {
+  const b = await partyOr404(req.params.token);
+  res.json(await payments.completeMock(b));
+});
+
+// ---------------- Guest RSVP (unique secret link per guest) ----------------
+async function guestOr404(t) {
+  const g = await rsvp.guestByToken(t);
+  if (!g) throw new u.HttpError(404, 'Invitation not found');
+  return g;
+}
+
+r.get('/rsvp/:token', async (req, res) => {
+  const g = await guestOr404(req.params.token);
+  await rsvp.markVisited(g);
+  // Only this guest's own data + public party info. Never other guests' details.
+  res.json({
+    guest: { childName: g.child_name, parentName: g.parent_name, email: g.email, phone: g.phone, status: g.status, kidsCount: g.kids_count, adultsCount: g.adults_count },
+    party: {
+      birthdayChild: g.birthday_child, age: g.child_age, date: g.party_date, start: u.hhmm(g.start_time), end: u.hhmm(g.end_time),
+      storeName: g.store_name, storeAddress: g.store_address, storePhone: g.store_phone, hostName: g.organizer_name,
+      rsvpDeadline: g.rsvp_deadline, open: g.booking_status === 'confirmed',
+    },
+    notices: NOTICES,
+  });
+});
+
+r.post('/rsvp/:token', writeLimiter, async (req, res) => {
+  const g = await guestOr404(req.params.token);
+  res.json(await rsvp.respond(g, req.body, { ip: req.ip, userAgent: req.get('user-agent') }));
+});
+
+module.exports = r;

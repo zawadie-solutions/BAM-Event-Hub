@@ -1,0 +1,462 @@
+// Staff API: store owners (own stores only) and corporate admins (all stores).
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const rateLimit = require('express-rate-limit');
+const db = require('../db');
+const u = require('../util');
+const config = require('../config');
+const { requireUser, requireCorporate, assertStore } = require('../middleware/auth');
+const availability = require('../services/availability');
+const bookings = require('../services/bookings');
+const rsvp = require('../services/rsvp');
+const gcal = require('../services/gcal');
+const oneshop = require('../services/oneshop');
+const { audit } = require('../services/audit');
+
+const r = express.Router();
+
+// ------------------------------------------------------------------ auth
+const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many sign-in attempts. Try again in 15 minutes.' } });
+
+r.post('/auth/login', loginLimiter, async (req, res) => {
+  const email = u.email(req.body.email, { required: true });
+  const password = String(req.body.password || '');
+  const user = await db.one('SELECT * FROM users WHERE email=? AND is_active=1', [email]);
+  const ok = user && (await bcrypt.compare(password, user.password_hash));
+  if (!ok) throw new u.HttpError(401, 'Email or password is incorrect');
+  await new Promise((resolve, reject) => req.session.regenerate((e) => (e ? reject(e) : resolve())));
+  req.session.userId = user.id;
+  await db.query('UPDATE users SET last_login_at=UTC_TIMESTAMP() WHERE id=?', [user.id]);
+  await audit({ userId: user.id, actor: `user:${user.id}`, action: 'auth.login', entity: 'user', entityId: user.id });
+  res.json({ ok: true });
+});
+
+r.post('/auth/logout', (req, res) => {
+  req.session.destroy(() => res.json({ ok: true }));
+});
+
+r.get('/auth/me', requireUser, async (req, res) => {
+  const stores = await db.query('SELECT id, name FROM stores WHERE id IN (?) ORDER BY name', [req.user.storeIds.length ? req.user.storeIds : [0]]);
+  res.json({ user: { id: req.user.id, name: req.user.name, email: req.user.email, role: req.user.role }, stores, oneshopMode: oneshop.mode(), googleEnabled: gcal.enabled() });
+});
+
+// Google OAuth callback comes back as a browser redirect (GET) with the signed state.
+r.get('/admin/google/callback', requireUser, async (req, res) => {
+  if (req.query.error) return res.redirect('/admin/#/settings?google=denied');
+  const s = await gcal.handleCallback(String(req.query.code || ''), String(req.query.state || ''));
+  assertStore(req.user, s.storeId);
+  if (s.userId !== req.user.id) throw new u.HttpError(403, 'Sign-in mismatch');
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'gcal.connected', entity: 'store', entityId: s.storeId });
+  res.redirect(`/admin/#/settings?store=${s.storeId}&google=connected`);
+});
+
+r.use('/admin', requireUser);
+
+// helper: resolve the store filter for the current user
+function storeFilter(req) {
+  if (req.query.storeId) {
+    const id = u.int(req.query.storeId, { min: 1, name: 'storeId' });
+    assertStore(req.user, id);
+    return [id];
+  }
+  return req.user.storeIds;
+}
+const inList = (ids) => (ids.length ? ids : [0]);
+
+// ------------------------------------------------------------------ stores & configuration
+r.get('/admin/stores', async (req, res) => {
+  res.json(await db.query(
+    'SELECT id, name, slug, address, timezone, max_concurrent, is_active, gcal_connected_email IS NOT NULL AS gcal_connected FROM stores WHERE id IN (?) ORDER BY name', [inList(req.user.storeIds)]));
+});
+
+r.get('/admin/stores/:id', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  const s = await db.one('SELECT * FROM stores WHERE id=?', [id]);
+  if (!s) throw new u.HttpError(404, 'Store not found');
+  const { gcal_refresh_token, ...safe } = s;
+  res.json({
+    ...safe, gcal_connected: !!gcal_refresh_token,
+    hours: await db.query('SELECT weekday, TIME_FORMAT(open_time, "%H:%i") AS open_time, TIME_FORMAT(close_time, "%H:%i") AS close_time FROM store_hours WHERE store_id=? ORDER BY weekday', [id]),
+    blackouts: await db.query('SELECT id, date, reason FROM store_blackouts WHERE store_id=? AND date >= CURDATE() ORDER BY date', [id]),
+    packages: await db.query('SELECT * FROM packages WHERE store_id=? ORDER BY sort_order, price_cents', [id]),
+  });
+});
+
+function storeFields(body) {
+  return {
+    name: u.str(body.name, { required: true, name: 'Store name', max: 150 }),
+    address: u.str(body.address, { max: 255 }),
+    phone: u.str(body.phone, { max: 40 }),
+    email: u.email(body.email),
+    timezone: u.str(body.timezone, { required: true, name: 'Timezone', max: 64 }),
+    max_concurrent: u.int(body.max_concurrent, { min: 1, max: 3, name: 'Simultaneous parties' }),
+    party_minutes: u.int(body.party_minutes, { min: 30, max: 480, name: 'Party length' }),
+    buffer_minutes: u.int(body.buffer_minutes, { min: 0, max: 240, name: 'Buffer' }),
+    slot_interval_min: u.int(body.slot_interval_min, { min: 15, max: 480, name: 'Start-time interval' }),
+    min_notice_hours: u.int(body.min_notice_hours, { min: 0, max: 720, name: 'Minimum notice' }),
+    max_advance_days: u.int(body.max_advance_days, { min: 1, max: 730, name: 'Booking window' }),
+    payment_mode: body.payment_mode === 'full' ? 'full' : 'deposit',
+    gcal_busy_blocks: body.gcal_busy_blocks ? 1 : 0,
+  };
+}
+function validTz(tz) { try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch (_) { return false; } }
+
+r.post('/admin/stores', requireCorporate, async (req, res) => {
+  const f = storeFields(req.body);
+  if (!validTz(f.timezone)) throw new u.HttpError(400, 'Unknown timezone');
+  const slug = (u.str(req.body.slug, { max: 80 }) || f.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const [ins] = await db.pool.query('INSERT INTO stores SET ?', [{ ...f, slug }]);
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'store.created', entity: 'store', entityId: ins.insertId });
+  res.status(201).json({ id: ins.insertId });
+});
+
+r.put('/admin/stores/:id', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  const f = storeFields(req.body);
+  if (!validTz(f.timezone)) throw new u.HttpError(400, 'Unknown timezone');
+  if (req.user.role === 'corporate_admin' && req.body.is_active !== undefined) f.is_active = req.body.is_active ? 1 : 0;
+  await db.pool.query('UPDATE stores SET ? WHERE id=?', [f, id]);
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'store.updated', entity: 'store', entityId: id, details: f });
+  res.json({ ok: true });
+});
+
+r.put('/admin/stores/:id/hours', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  const hours = Array.isArray(req.body.hours) ? req.body.hours : [];
+  const rows = hours.filter((h) => h.open_time && h.close_time).map((h) => {
+    const wd = u.int(h.weekday, { min: 0, max: 6, name: 'weekday' });
+    if (!/^\d{2}:\d{2}$/.test(h.open_time) || !/^\d{2}:\d{2}$/.test(h.close_time) || h.open_time >= h.close_time) throw new u.HttpError(400, 'Invalid opening hours');
+    return [id, wd, h.open_time, h.close_time];
+  });
+  await db.tx(async (conn) => {
+    await conn.query('DELETE FROM store_hours WHERE store_id=?', [id]);
+    if (rows.length) await conn.query('INSERT INTO store_hours (store_id, weekday, open_time, close_time) VALUES ?', [rows]);
+  });
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'store.hours_updated', entity: 'store', entityId: id });
+  res.json({ ok: true });
+});
+
+r.post('/admin/stores/:id/blackouts', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  if (!u.isDate(req.body.date)) throw new u.HttpError(400, 'Invalid date');
+  await db.query('INSERT INTO store_blackouts (store_id, date, reason) VALUES (?,?,?) ON DUPLICATE KEY UPDATE reason=VALUES(reason)', [id, req.body.date, u.str(req.body.reason, { max: 190 })]);
+  res.status(201).json({ ok: true });
+});
+r.delete('/admin/stores/:id/blackouts/:bid', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  await db.query('DELETE FROM store_blackouts WHERE id=? AND store_id=?', [u.int(req.params.bid, { min: 1 }), id]);
+  res.json({ ok: true });
+});
+
+function packageFields(b) {
+  return {
+    name: u.str(b.name, { required: true, name: 'Package name', max: 150 }),
+    description: u.str(b.description, { max: 2000 }),
+    price_cents: u.int(b.price_cents, { min: 0, max: 10_000_000, name: 'Price' }),
+    deposit_cents: u.int(b.deposit_cents, { min: 0, max: 10_000_000, name: 'Deposit', def: 0 }),
+    included_guests: u.int(b.included_guests, { min: 1, max: 500, name: 'Included guests' }),
+    extra_guest_cents: u.int(b.extra_guest_cents, { min: 0, max: 1_000_000, name: 'Extra guest price', def: 0 }),
+    max_guests: u.int(b.max_guests, { min: 1, max: 500, name: 'Max guests' }),
+    is_active: b.is_active === false ? 0 : 1,
+    sort_order: u.int(b.sort_order, { min: -1000, max: 1000, def: 0 }),
+  };
+}
+r.post('/admin/stores/:id/packages', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  const [ins] = await db.pool.query('INSERT INTO packages SET ?', [{ ...packageFields(req.body), store_id: id }]);
+  res.status(201).json({ id: ins.insertId });
+});
+r.put('/admin/stores/:id/packages/:pid', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  await db.pool.query('UPDATE packages SET ? WHERE id=? AND store_id=?', [packageFields(req.body), u.int(req.params.pid, { min: 1 }), id]);
+  res.json({ ok: true });
+});
+
+// Google Calendar connection
+r.post('/admin/stores/:id/google/connect', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  if (!gcal.enabled()) throw new u.HttpError(400, 'Google Calendar is not configured on the server (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).');
+  res.json({ url: gcal.authUrl(id, req.user.id) });
+});
+r.get('/admin/stores/:id/google/calendars', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  res.json(await gcal.listCalendars(await db.one('SELECT * FROM stores WHERE id=?', [id])));
+});
+r.put('/admin/stores/:id/google/calendar', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  await db.query('UPDATE stores SET gcal_calendar_id=? WHERE id=?', [u.str(req.body.calendarId, { required: true, max: 255, name: 'Calendar' }), id]);
+  res.json({ ok: true });
+});
+r.post('/admin/stores/:id/google/disconnect', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  await db.query('UPDATE stores SET gcal_refresh_token=NULL, gcal_connected_email=NULL WHERE id=?', [id]);
+  await db.query('DELETE FROM calendar_busy WHERE store_id=?', [id]);
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'gcal.disconnected', entity: 'store', entityId: id });
+  res.json({ ok: true });
+});
+r.post('/admin/stores/:id/google/sync', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  res.json({ busyBlocks: await gcal.syncBusy(await db.one('SELECT * FROM stores WHERE id=?', [id])) });
+});
+
+// ------------------------------------------------------------------ availability (staff view)
+r.get('/admin/slots', async (req, res) => {
+  const id = u.int(req.query.storeId, { min: 1, name: 'storeId' });
+  assertStore(req.user, id);
+  const store = await db.one('SELECT * FROM stores WHERE id=?', [id]);
+  res.json(await availability.slotsForDate(db.pool, store, String(req.query.date || ''), { staff: true }));
+});
+
+// ------------------------------------------------------------------ bookings
+r.get('/admin/bookings', async (req, res) => {
+  const ids = storeFilter(req);
+  const where = ['b.store_id IN (?)'];
+  const params = [inList(ids)];
+  if (req.query.from && u.isDate(req.query.from)) { where.push('b.party_date >= ?'); params.push(req.query.from); }
+  if (req.query.to && u.isDate(req.query.to)) { where.push('b.party_date <= ?'); params.push(req.query.to); }
+  const status = String(req.query.status || 'active');
+  if (status === 'active') where.push(`(b.status IN ('confirmed','completed') OR (b.status IN ('hold','pending_payment') AND b.hold_expires_at > UTC_TIMESTAMP()))`);
+  else if (status !== 'all') { where.push('b.status = ?'); params.push(status); }
+  const q = u.str(req.query.q, { max: 100 });
+  if (q) { where.push('(b.reference LIKE ? OR b.child_name LIKE ? OR c.name LIKE ? OR c.email LIKE ? OR c.phone LIKE ?)'); params.push(...Array(5).fill(`%${q}%`)); }
+  const rows = await db.query(
+    `SELECT b.id, b.reference, b.store_id, s.name AS store_name, b.party_date, TIME_FORMAT(b.start_time,'%H:%i') AS start_time,
+            TIME_FORMAT(b.end_time,'%H:%i') AS end_time, b.status, b.payment_status, b.child_name, b.child_age, b.expected_guests,
+            b.total_cents, b.paid_cents, p.name AS package_name, c.name AS organizer_name, c.phone AS organizer_phone,
+            (SELECT COUNT(*) FROM guests g WHERE g.booking_id=b.id) AS invited,
+            (SELECT COUNT(*) FROM guests g WHERE g.booking_id=b.id AND g.status='accepted') AS accepted,
+            (SELECT COALESCE(SUM(kids_count),0) FROM guests g WHERE g.booking_id=b.id AND g.status='accepted') AS kids_coming
+     FROM bookings b JOIN stores s ON s.id=b.store_id JOIN packages p ON p.id=b.package_id
+     LEFT JOIN contacts c ON c.id=b.organizer_contact_id
+     WHERE ${where.join(' AND ')} ORDER BY b.party_date, b.start_time LIMIT 1000`, params);
+  res.json(rows);
+});
+
+async function bookingForUser(req) {
+  const id = u.int(req.params.id, { min: 1 });
+  const b = await db.one('SELECT * FROM bookings WHERE id=?', [id]);
+  if (!b) throw new u.HttpError(404, 'Booking not found');
+  assertStore(req.user, b.store_id);
+  return b;
+}
+
+r.get('/admin/bookings/:id', async (req, res) => {
+  const b0 = await bookingForUser(req);
+  const b = await db.one(
+    `SELECT b.*, TIME_FORMAT(b.start_time,'%H:%i') AS start_time, TIME_FORMAT(b.end_time,'%H:%i') AS end_time,
+            s.name AS store_name, p.name AS package_name, c.name AS organizer_name, c.email AS organizer_email, c.phone AS organizer_phone,
+            c.rewards_opt_in AS organizer_rewards, c.oneshop_status AS organizer_oneshop
+     FROM bookings b JOIN stores s ON s.id=b.store_id JOIN packages p ON p.id=b.package_id LEFT JOIN contacts c ON c.id=b.organizer_contact_id WHERE b.id=?`, [b0.id]);
+  delete b.manage_token;
+  const guests = await db.query(
+    `SELECT g.id, g.child_name, g.parent_name, g.email, g.phone, g.status, g.kids_count, g.adults_count, g.invited_at, g.visited_at, g.responded_at, g.attended,
+            c.rewards_opt_in, c.oneshop_status
+     FROM guests g LEFT JOIN contacts c ON c.id=g.contact_id WHERE g.booking_id=? ORDER BY g.child_name`, [b.id]);
+  res.json({
+    booking: b, counts: await rsvp.counts(b.id), guests,
+    payments: await db.query('SELECT provider, provider_ref, amount_cents, refunded_cents, status, created_at FROM payments WHERE booking_id=? ORDER BY id', [b.id]),
+    messages: await db.query('SELECT channel, purpose, recipient, status, error, created_at FROM messages WHERE booking_id=? ORDER BY id DESC LIMIT 100', [b.id]),
+    history: await db.query('SELECT actor, action, details, created_at FROM audit_log WHERE entity=\'booking\' AND entity_id=? ORDER BY id DESC LIMIT 50', [String(b.id)]),
+    partyLink: `${config.baseUrl}/party.html?b=${b0.manage_token}`,
+  });
+});
+
+r.post('/admin/bookings', async (req, res) => {
+  assertStore(req.user, u.int(req.body.storeId, { min: 1, name: 'store' }));
+  const result = await bookings.create({ ...req.body, _ip: req.ip, _ua: req.get('user-agent') }, { staffUser: req.user });
+  res.status(201).json({ id: result.bookingId, reference: result.reference, partyLink: `${config.baseUrl}/party.html?b=${result.manageToken}` });
+});
+
+r.patch('/admin/bookings/:id', async (req, res) => {
+  const b = await bookingForUser(req);
+  const f = {};
+  if (req.body.staff_notes !== undefined) f.staff_notes = u.str(req.body.staff_notes, { max: 4000 });
+  if (req.body.attended_count !== undefined) f.attended_count = req.body.attended_count === null || req.body.attended_count === '' ? null : u.int(req.body.attended_count, { min: 0, max: 500, name: 'Attendance' });
+  if (req.body.payment_status !== undefined && ['unpaid', 'deposit_paid', 'paid'].includes(req.body.payment_status)) f.payment_status = req.body.payment_status; // in-store payments
+  if (!Object.keys(f).length) throw new u.HttpError(400, 'Nothing to update');
+  await db.pool.query('UPDATE bookings SET ? WHERE id=?', [f, b.id]);
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'booking.updated', entity: 'booking', entityId: b.id, details: f });
+  res.json({ ok: true });
+});
+
+r.post('/admin/bookings/:id/cancel', async (req, res) => {
+  const b = await bookingForUser(req);
+  await bookings.cancel(b.id, { user: req.user, reason: u.str(req.body.reason, { max: 500 }) });
+  res.json({ ok: true });
+});
+
+r.post('/admin/bookings/:id/reschedule', async (req, res) => {
+  const b = await bookingForUser(req);
+  await bookings.reschedule(b.id, { date: req.body.date, start: req.body.start, user: req.user });
+  res.json({ ok: true });
+});
+
+r.patch('/admin/guests/:gid/attendance', async (req, res) => {
+  const g = await db.one('SELECT g.id, b.store_id FROM guests g JOIN bookings b ON b.id=g.booking_id WHERE g.id=?', [u.int(req.params.gid, { min: 1 })]);
+  if (!g) throw new u.HttpError(404, 'Guest not found');
+  assertStore(req.user, g.store_id);
+  await db.query('UPDATE guests SET attended=? WHERE id=?', [req.body.attended === null ? null : (req.body.attended ? 1 : 0), g.id]);
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ dashboard & reports
+r.get('/admin/dashboard', async (req, res) => {
+  const ids = inList(storeFilter(req));
+  const today = new Date().toISOString().slice(0, 10);
+  const monthStart = today.slice(0, 8) + '01';
+  const k = await db.one(
+    `SELECT
+       SUM(status IN ('confirmed') AND party_date >= ?) AS upcoming,
+       SUM(status IN ('confirmed','completed') AND party_date >= ? AND party_date < DATE_ADD(?, INTERVAL 1 MONTH)) AS this_month,
+       SUM(status IN ('confirmed','completed') AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)) AS booked_last_7,
+       SUM(status = 'cancelled' AND cancelled_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)) AS cancelled_30,
+       COALESCE(SUM(IF(status IN ('confirmed','completed') AND party_date >= ? AND party_date < DATE_ADD(?, INTERVAL 1 MONTH), paid_cents, 0)),0) AS fees_this_month
+     FROM bookings WHERE store_id IN (?)`, [today, monthStart, monthStart, monthStart, monthStart, ids]);
+  const g = await db.one(
+    `SELECT COUNT(*) AS invited, SUM(g.status='accepted') AS accepted, COALESCE(SUM(IF(g.status='accepted', g.kids_count,0)),0) AS kids
+     FROM guests g JOIN bookings b ON b.id=g.booking_id WHERE b.store_id IN (?) AND b.status='confirmed' AND b.party_date >= ?`, [ids, today]);
+  const attr = await oneshop.attribution({ storeIds: ids });
+  res.json({
+    kpis: {
+      upcoming: Number(k.upcoming || 0), thisMonth: Number(k.this_month || 0), bookedLast7: Number(k.booked_last_7 || 0),
+      cancelled30: Number(k.cancelled_30 || 0), feesThisMonthCents: Number(k.fees_this_month || 0),
+      upcomingInvited: Number(g.invited || 0), upcomingAccepted: Number(g.accepted || 0), upcomingKids: Number(g.kids || 0),
+      trackedRevenue90Cents: attr.totals.d90 || 0, trackedRevenueAllCents: attr.totals.all || 0, matchedCustomers: attr.totals.matched_customers || 0,
+    },
+    oneshopMode: attr.mode,
+  });
+});
+
+async function summary(req) {
+  const ids = inList(storeFilter(req));
+  const from = u.isDate(req.query.from) ? req.query.from : '2000-01-01';
+  const to = u.isDate(req.query.to) ? req.query.to : '2999-12-31';
+  const byStore = await db.query(
+    `SELECT s.id, s.name,
+       SUM(b.status IN ('confirmed','completed')) AS parties,
+       SUM(b.status='completed') AS completed,
+       SUM(b.status='cancelled') AS cancelled,
+       COALESCE(SUM(IF(b.status IN ('confirmed','completed'), b.paid_cents, 0)),0) AS fees_cents,
+       COALESCE(SUM(IF(b.status IN ('confirmed','completed'), b.attended_count, 0)),0) AS attended,
+       (SELECT COUNT(*) FROM guests g JOIN bookings bb ON bb.id=g.booking_id WHERE bb.store_id=s.id AND bb.status IN ('confirmed','completed') AND bb.party_date BETWEEN ? AND ?) AS invited,
+       (SELECT COUNT(*) FROM guests g JOIN bookings bb ON bb.id=g.booking_id WHERE bb.store_id=s.id AND bb.status IN ('confirmed','completed') AND bb.party_date BETWEEN ? AND ? AND g.status IN ('accepted','declined')) AS responded,
+       (SELECT COUNT(*) FROM guests g JOIN bookings bb ON bb.id=g.booking_id WHERE bb.store_id=s.id AND bb.status IN ('confirmed','completed') AND bb.party_date BETWEEN ? AND ? AND g.status='accepted') AS accepted,
+       (SELECT COUNT(*) FROM contacts c JOIN bookings bb ON bb.id=c.booking_id WHERE bb.store_id=s.id AND bb.status IN ('confirmed','completed') AND bb.party_date BETWEEN ? AND ?) AS contacts,
+       (SELECT COUNT(*) FROM contacts c JOIN bookings bb ON bb.id=c.booking_id WHERE bb.store_id=s.id AND bb.status IN ('confirmed','completed') AND bb.party_date BETWEEN ? AND ? AND c.rewards_opt_in=1) AS rewards_opt_ins
+     FROM stores s LEFT JOIN bookings b ON b.store_id=s.id AND b.party_date BETWEEN ? AND ?
+     WHERE s.id IN (?) GROUP BY s.id ORDER BY s.name`,
+    [from, to, from, to, from, to, from, to, from, to, from, to, ids]);
+  const byMonth = await db.query(
+    `SELECT DATE_FORMAT(party_date, '%Y-%m') AS month, SUM(status IN ('confirmed','completed')) AS parties, SUM(status='cancelled') AS cancelled
+     FROM bookings WHERE store_id IN (?) AND party_date BETWEEN ? AND ? GROUP BY month ORDER BY month`, [ids, from, to]);
+  const num = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' && /^\d+$/.test(v) && k !== 'name' && k !== 'month' ? Number(v) : v])));
+  return { from, to, byStore: num(byStore), byMonth: num(byMonth) };
+}
+
+r.get('/admin/reports/summary', async (req, res) => res.json(await summary(req)));
+
+r.get('/admin/reports/attribution', async (req, res) => {
+  res.json(await oneshop.attribution({
+    storeIds: inList(storeFilter(req)),
+    from: u.isDate(req.query.from) ? req.query.from : null,
+    to: u.isDate(req.query.to) ? req.query.to : null,
+  }));
+});
+
+function csv(rows, cols) {
+  const esc = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return [cols.map((c) => c[0]).join(','), ...rows.map((r) => cols.map((c) => esc(typeof c[1] === 'function' ? c[1](r) : r[c[1]])).join(','))].join('\n');
+}
+
+r.get('/admin/reports/parties.csv', async (req, res) => {
+  const a = await oneshop.attribution({ storeIds: inList(storeFilter(req)), from: u.isDate(req.query.from) ? req.query.from : null, to: u.isDate(req.query.to) ? req.query.to : null });
+  const d = (c) => (Number(c || 0) / 100).toFixed(2);
+  res.set('Content-Type', 'text/csv; charset=utf-8');
+  res.set('Content-Disposition', 'attachment; filename="bam-parties-report.csv"');
+  res.send(csv(a.parties, [
+    ['Reference', 'reference'], ['Store', 'store_name'], ['Party date', 'party_date'], ['Birthday child', 'child_name'],
+    ['Party fees paid', (r) => d(r.paid_cents)], ['Contacts collected', 'contacts_total'], ['Rewards opt-ins', 'rewards_opt_ins'],
+    ['Matched OneShop customers', 'matched_customers'], ['Tracked spend party day', (r) => d(r.party_day)],
+    ['Tracked spend 30 days', (r) => d(r.d30)], ['Tracked spend 90 days', (r) => d(r.d90)], ['Tracked spend all time', (r) => d(r.all)],
+  ]));
+});
+
+// ------------------------------------------------------------------ integration health
+r.get('/admin/integrations', requireCorporate, async (_req, res) => {
+  res.json({
+    payments: config.payments.mode, oneshop: oneshop.mode(), google: gcal.enabled(),
+    email: !!config.email.host, sms: require('../services/messaging').smsConfigured(),
+    jobs: await db.query("SELECT type, status, COUNT(*) AS n FROM jobs WHERE created_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY) GROUP BY type, status ORDER BY type"),
+    failedJobs: await db.query("SELECT id, type, attempts, last_error, created_at FROM jobs WHERE status='failed' ORDER BY id DESC LIMIT 25"),
+    webhookErrors: await db.query('SELECT provider, event_type, error, created_at FROM webhook_events WHERE error IS NOT NULL ORDER BY id DESC LIMIT 25'),
+    oneshopContacts: await db.query('SELECT oneshop_status, COUNT(*) AS n FROM contacts GROUP BY oneshop_status'),
+    stores: await db.query('SELECT id, name, gcal_connected_email, gcal_calendar_id FROM stores ORDER BY name'),
+  });
+});
+
+r.post('/admin/integrations/retry-failed', requireCorporate, async (req, res) => {
+  const [r1] = await db.pool.query("UPDATE jobs SET status='pending', attempts=0, run_after=UTC_TIMESTAMP(), finished_at=NULL WHERE status='failed'");
+  const [r2] = await db.pool.query("UPDATE contacts SET oneshop_status='pending', oneshop_attempts=0 WHERE oneshop_status='failed'");
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'integrations.retry_failed', entity: 'system' });
+  res.json({ jobs: r1.affectedRows, contacts: r2.affectedRows });
+});
+
+// ------------------------------------------------------------------ users (corporate)
+r.get('/admin/users', requireCorporate, async (_req, res) => {
+  const users = await db.query('SELECT id, email, name, role, is_active, last_login_at FROM users ORDER BY name');
+  const links = await db.query('SELECT user_id, store_id FROM user_stores');
+  res.json(users.map((x) => ({ ...x, storeIds: links.filter((l) => l.user_id === x.id).map((l) => l.store_id) })));
+});
+
+r.post('/admin/users', requireCorporate, async (req, res) => {
+  const email = u.email(req.body.email, { required: true });
+  const name = u.str(req.body.name, { required: true, name: 'Name', max: 150 });
+  const role = req.body.role === 'corporate_admin' ? 'corporate_admin' : 'store_user';
+  const password = String(req.body.password || '');
+  if (password.length < 10) throw new u.HttpError(400, 'Password must be at least 10 characters');
+  const storeIds = (Array.isArray(req.body.storeIds) ? req.body.storeIds : []).map((x) => u.int(x, { min: 1 }));
+  const id = await db.tx(async (conn) => {
+    const [ins] = await conn.query('INSERT INTO users (email, name, password_hash, role) VALUES (?,?,?,?)', [email, name, await bcrypt.hash(password, 12), role]);
+    if (storeIds.length) await conn.query('INSERT INTO user_stores (user_id, store_id) VALUES ?', [storeIds.map((s) => [ins.insertId, s])]);
+    await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'user.created', entity: 'user', entityId: ins.insertId, details: { role, storeIds } }, conn);
+    return ins.insertId;
+  }).catch((e) => { if (e.code === 'ER_DUP_ENTRY') throw new u.HttpError(409, 'A user with this email already exists'); throw e; });
+  res.status(201).json({ id });
+});
+
+r.put('/admin/users/:id', requireCorporate, async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  const f = {};
+  if (req.body.name !== undefined) f.name = u.str(req.body.name, { required: true, max: 150 });
+  if (req.body.role !== undefined) f.role = req.body.role === 'corporate_admin' ? 'corporate_admin' : 'store_user';
+  if (req.body.is_active !== undefined) f.is_active = req.body.is_active ? 1 : 0;
+  if (req.body.password) {
+    if (String(req.body.password).length < 10) throw new u.HttpError(400, 'Password must be at least 10 characters');
+    f.password_hash = await bcrypt.hash(String(req.body.password), 12);
+  }
+  if (id === req.user.id && (f.is_active === 0 || f.role === 'store_user')) throw new u.HttpError(400, 'You cannot remove your own admin access');
+  await db.tx(async (conn) => {
+    if (Object.keys(f).length) await conn.query('UPDATE users SET ? WHERE id=?', [f, id]);
+    if (Array.isArray(req.body.storeIds)) {
+      await conn.query('DELETE FROM user_stores WHERE user_id=?', [id]);
+      const ids = req.body.storeIds.map((x) => u.int(x, { min: 1 }));
+      if (ids.length) await conn.query('INSERT INTO user_stores (user_id, store_id) VALUES ?', [ids.map((s) => [id, s])]);
+    }
+    await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'user.updated', entity: 'user', entityId: id, details: { ...f, password_hash: f.password_hash ? '[changed]' : undefined, storeIds: req.body.storeIds } }, conn);
+  });
+  res.json({ ok: true });
+});
+
+module.exports = r;

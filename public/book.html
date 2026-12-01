@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Book a Party · BAM Events Hub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <a class="brand" href="/"><span class="logo">BAM</span> Events Hub</a>
+      <a class="btn ghost sm" href="/">Change store</a>
+    </header>
+
+    <div id="cancelled" class="notice warn" hidden style="margin-bottom:16px">Payment was cancelled, so your time was not booked. You can try again below.</div>
+
+    <div class="split" style="padding-bottom:40px">
+      <section class="stack">
+        <div>
+          <h1 id="storeName">Book a party</h1>
+          <p class="muted" id="storeAddr"></p>
+        </div>
+        <div class="steps" id="steps">
+          <span data-s="1" class="on"><b>1</b>Package</span>
+          <span data-s="2"><b>2</b>Date &amp; time</span>
+          <span data-s="3"><b>3</b>Your details</span>
+          <span data-s="4"><b>4</b>Pay</span>
+        </div>
+
+        <div class="card stack-sm" id="pkgCard">
+          <h2>Choose a package</h2>
+          <div id="packages" class="stack-sm"><div class="loading">Loading…</div></div>
+          <div class="field" style="margin-top:14px">
+            <label for="guests">How many kids are you planning to invite?</label>
+            <input id="guests" type="number" min="1" inputmode="numeric">
+            <div class="hint" id="guestHint"></div>
+          </div>
+        </div>
+
+        <div class="card" id="dateCard">
+          <div class="grid grid-2" style="align-items:start">
+            <div class="cal">
+              <div class="cal-head">
+                <button class="btn ghost sm" id="prev" aria-label="Previous month">‹</button>
+                <h3 id="monthLabel"></h3>
+                <button class="btn ghost sm" id="next" aria-label="Next month">›</button>
+              </div>
+              <div class="cal-grid" id="calendar"></div>
+            </div>
+            <div>
+              <h3 id="dayLabel">Select a date</h3>
+              <p class="muted" style="font-size:13.5px;margin:4px 0 12px" id="dayHint">Highlighted dates have open party times.</p>
+              <div class="slots" id="slots"></div>
+            </div>
+          </div>
+        </div>
+
+        <form class="card" id="detailsForm" novalidate>
+          <h2 style="margin-bottom:14px">Your details</h2>
+          <div class="grid grid-2">
+            <div class="field"><label for="childName">Birthday child's first name</label><input id="childName" type="text" required maxlength="100" autocomplete="off"></div>
+            <div class="field"><label for="childAge">Turning (age)</label><input id="childAge" type="number" min="1" max="18" inputmode="numeric"></div>
+            <div class="field"><label for="orgName">Your name (parent / guardian)</label><input id="orgName" type="text" required maxlength="150" autocomplete="name"></div>
+            <div class="field"><label for="orgPhone">Mobile phone</label><input id="orgPhone" type="tel" required autocomplete="tel" placeholder="(555) 555-0123"></div>
+          </div>
+          <div class="field"><label for="orgEmail">Email</label><input id="orgEmail" type="email" required autocomplete="email"></div>
+          <div class="field"><label for="notes">Anything we should know? <span class="faint">(optional)</span></label><textarea id="notes" maxlength="2000" placeholder="Allergies, theme, special requests…"></textarea></div>
+          <div class="stack-sm">
+            <label class="check strong"><input type="checkbox" id="rewards"><span id="rewardsText"></span></label>
+            <label class="check"><input type="checkbox" id="marketing"><span id="marketingText"></span></label>
+          </div>
+          <div id="formError" class="notice error" hidden style="margin-top:14px"></div>
+        </form>
+      </section>
+
+      <aside class="card summary">
+        <div class="hero-img"></div>
+        <h2 id="sumPkg">Your party</h2>
+        <p class="muted" id="sumWhen" style="margin:4px 0 12px">Pick a package and time</p>
+        <div id="sumLines"></div>
+        <button class="btn dark lg block" id="checkout" style="margin-top:16px" disabled>Continue to payment</button>
+        <p class="hint" style="text-align:center;margin-top:10px" id="holdHint">Secure payment. Your time is held while you pay.</p>
+      </aside>
+    </div>
+  </div>
+  <script src="/assets/common.js"></script>
+  <script src="/assets/book.js"></script>
+</body>
+</html>

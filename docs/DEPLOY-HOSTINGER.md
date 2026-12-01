@@ -1,0 +1,57 @@
+# Deploying to Hostinger (hPanel, Business/Unlimited shared hosting)
+
+Follows the Zawadie Hostinger Build Stack Standard v1.0. Uses **1 of the 5 Node.js sites** and **1 MySQL database**.
+
+## Pre-build checklist (from the standard)
+
+| Check | Status |
+|---|---|
+| Everything runs on Node.js + MySQL (no Python) | ✅ Node 20/22, Express 5, mysql2 |
+| Every long task is a cron job, not a request | ✅ `jobs` table + `scripts/cron-*.js`; webhooks only record + confirm |
+| Fits Node limits (5 sites, 120 processes, shared memory) | ✅ 1 app, DB pool of 5, request timeout 110 s (< 120 s) |
+| Secrets in env vars, backup + restore tested | ⬜ set in `.env` on the server (outside `public_html`); **test a restore before launch** |
+| No WebSockets / workers / Redis / Docker | ✅ polling for live RSVP counts; sessions stored in MySQL |
+
+## 1. Database
+1. hPanel → Databases → MySQL: create database + user; note host, name, user, password.
+2. Import `db/schema.sql` in phpMyAdmin **or** run `npm run migrate` from the app's SSH terminal.
+
+## 2. Node.js app
+1. hPanel → Websites → Node.js → create app, Node **22 LTS** (or 20), entry file `server.js`.
+2. Deploy from the GitHub repo (or ZIP upload). Run `npm ci --omit=dev`.
+3. Create `.env` in the app root from `.env.example` (never commit it). Required for production:
+   - `NODE_ENV=production`, `APP_BASE_URL=https://<domain>`, `APP_SECRET` (48+ random chars)
+   - `DB_*`
+   - `PAYMENTS_MODE=stripe`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`
+   - `SMTP_*` (Hostinger mailbox, e.g. `events@<domain>`), `MAIL_FROM`
+   - `TWILIO_*`
+   - `GOOGLE_CLIENT_ID/SECRET`
+   - `ONESHOP_MODE=disabled` until API access is validated (contacts queue up and sync later)
+4. First run only: set `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`, run `npm run seed`, then remove the password from `.env`. Rename the three pilot stores in Admin → Settings.
+
+## 3. Cron jobs (hPanel → Advanced → Cron Jobs)
+Cron runs in **UTC** with a 30-minute cap. Both scripts load `.env` themselves (`src/config.js`), use a MySQL `GET_LOCK` so runs never overlap, and work in bounded batches.
+
+| Schedule | Command |
+|---|---|
+| `* * * * *` (every minute) | `cd /home/<user>/domains/<domain>/nodejs && /opt/alt/alt-nodejs22/root/usr/bin/node scripts/cron-jobs.js >> logs/cron-jobs.log 2>&1` |
+| `*/15 * * * *` | `cd /home/<user>/domains/<domain>/nodejs && /opt/alt/alt-nodejs22/root/usr/bin/node scripts/cron-sync.js >> logs/cron-sync.log 2>&1` |
+
+Confirm the app path and the Node binary path in hPanel (Node.js page / SSH `which node`) – they differ per account. Create the `logs/` folder first.
+
+## 4. Third-party setup (start in week 1 – these take time)
+- **Stripe:** webhook endpoint `https://<domain>/api/webhooks/stripe` with events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`. Refunds are issued from the Stripe dashboard and sync back automatically.
+- **Twilio:** buy a number / Messaging Service and complete **US A2P 10DLC registration (≈2–4 weeks)**. Delivery callbacks use `https://<domain>/api/webhooks/twilio/status` automatically.
+- **Google Cloud:** OAuth client (Web application). Redirect URI `https://<domain>/api/admin/google/callback`. Scopes: `calendar.events`, `calendar.readonly`, `openid`, `email`. Calendar scopes are *sensitive* → **Google app verification (days–weeks)** before external store accounts can connect without warnings. Alternative: one BAM-owned Google Workspace account with store calendars shared to it (internal app, no verification).
+- **Email deliverability:** SPF + DKIM + DMARC for the sending domain in hPanel. SMTP is fine for the 3-store pilot; before scaling to 45+ stores move to a transactional email API (REST – still within the stack).
+
+## 5. Before launch
+- [ ] `npm test` against a staging database
+- [ ] Book → pay (Stripe test mode) → invite → RSVP → organizer notified → store dashboard, on a phone
+- [ ] Two browsers racing for the last space in a 1-party store: only one succeeds
+- [ ] Cron logs show runs every minute / 15 minutes; timezone of party times correct per store
+- [ ] Restore the daily backup to a scratch DB once (stack requirement)
+- [ ] Store owner account cannot open another store's party (try editing the URL)
+
+## When to move to a VPS
+Only if a future requirement truly needs WebSockets, background workers, Redis/Postgres, or more than 5 Node apps (e.g. OneShop only offers a long-lived streaming feed, or IP allow-listing that shared hosting can't satisfy). Record the reason and plan it as a separate project.

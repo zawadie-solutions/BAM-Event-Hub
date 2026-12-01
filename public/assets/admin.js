@@ -1,0 +1,580 @@
+// Store owner + corporate dashboard (hash-routed, no build step).
+(function () {
+  const { api, esc, money, money0, fmtDate, fmtShort, fmtTime, fmtTimeShort, $, $$, toast, chip, initials, busy, ago } = BAM;
+  let me = null, stores = [], ctx = { oneshopMode: 'disabled', googleEnabled: false };
+  const today = new Date().toISOString().slice(0, 10);
+  const isCorp = () => me && me.role === 'corporate_admin';
+  const storeParam = () => ($('#storeSel').value ? `storeId=${$('#storeSel').value}` : '');
+  const withStore = (path) => path + (path.includes('?') ? '&' : '?') + storeParam();
+  const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+  const storeColor = (id) => 's' + ((stores.findIndex((s) => s.id === id) + 5) % 5);
+
+  // ------------------------------------------------------------------ auth
+  async function boot() {
+    try {
+      const r = await api('/auth/me');
+      me = r.user; stores = r.stores; ctx = r;
+      $('#login').hidden = true; $('#app').hidden = false;
+      $('#me').textContent = initials(me.name); $('#me').title = `${me.name} (${me.email})`;
+      $$('[data-corp]').forEach((a) => { a.hidden = !isCorp(); });
+      const sel = $('#storeSel');
+      const saved = (() => { try { return localStorage.getItem('bam.store'); } catch (_) { return null; } })();
+      sel.innerHTML = (stores.length > 1 ? '<option value="">All stores</option>' : '') + stores.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+      if (saved !== null && [...sel.options].some((o) => o.value === saved)) sel.value = saved;
+      route();
+    } catch (e) {
+      $('#app').hidden = true; $('#login').hidden = false; $('#email').focus();
+    }
+  }
+  $('#loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('#loginErr').hidden = true;
+    busy($('#loginBtn'), true, 'Signing in…');
+    try { await api('/auth/login', { method: 'POST', body: { email: $('#email').value, password: $('#password').value } }); $('#password').value = ''; await boot(); }
+    catch (er) { $('#loginErr').textContent = er.message; $('#loginErr').hidden = false; }
+    busy($('#loginBtn'), false);
+  });
+  $('#logout').addEventListener('click', async () => { await api('/auth/logout', { method: 'POST', body: {} }); location.hash = ''; location.reload(); });
+  $('#storeSel').addEventListener('change', () => { try { localStorage.setItem('bam.store', $('#storeSel').value); } catch (_) { /* ignore */ } route(); });
+
+  // ------------------------------------------------------------------ router
+  const routes = { dashboard, bookings: bookingsView, new: newBooking, reports, settings, users, system };
+  function route() {
+    if (!me) return;
+    const [path, query] = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('?');
+    const [name, arg] = path.split('/');
+    const qStore = new URLSearchParams(query || '').get('store');
+    if (qStore && [...$('#storeSel').options].some((o) => o.value === qStore)) $('#storeSel').value = qStore;
+    $('#view').onclick = null;
+    const fn = routes[name] || dashboard;
+    $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.r === (routes[name] ? name : 'dashboard')));
+    $('#storeSel').parentElement.hidden = ['users', 'system'].includes(name);
+    $('#view').innerHTML = '<div class="loading">Loading…</div>';
+    closeDrawer();
+    Promise.resolve(fn(arg)).catch((e) => {
+      if (e.status === 401) return boot();
+      $('#view').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+    });
+  }
+  window.addEventListener('hashchange', route);
+
+  // ------------------------------------------------------------------ dashboard
+  let calMonth = today.slice(0, 7);
+  async function dashboard() {
+    $('#pageTitle').textContent = 'Overview';
+    const monthStart = calMonth + '-01';
+    const gridStart = addDays(monthStart, -new Date(monthStart + 'T00:00:00Z').getUTCDay());
+    const gridEnd = addDays(gridStart, 41);
+    const [d, list, upcoming] = await Promise.all([
+      api(withStore('/admin/dashboard')),
+      api(withStore(`/admin/bookings?from=${gridStart}&to=${gridEnd}&status=active`)),
+      api(withStore(`/admin/bookings?from=${today}&to=${addDays(today, 30)}&status=active`)),
+    ]);
+    const k = d.kpis;
+    const oneshopNote = d.oneshopMode === 'disabled' ? 'Connect OneShop to track' : d.oneshopMode === 'mock' ? 'Sample data (OneShop mock mode)' : `${k.matchedCustomers} matched customers`;
+    $('#view').innerHTML = `
+      <div class="grid grid-4">
+        ${kpi('Upcoming parties', k.upcoming, `${k.bookedLast7} booked in the last 7 days`, '🎈', 'var(--primary-50)')}
+        ${kpi('Parties this month', k.thisMonth, `${k.cancelled30} cancelled in the last 30 days`, '📅', 'var(--purple-50)')}
+        ${kpi('Kids RSVP\'d yes', k.upcomingKids, `${k.upcomingAccepted} of ${k.upcomingInvited} families replied yes`, '✅', 'var(--green-50)')}
+        <div class="kpi highlight"><div class="label">Tracked attendee spend · 90 days <span class="icon" style="background:rgba(255,255,255,.15)">💲</span></div>
+          <div class="value">${money0(k.trackedRevenue90Cents)}</div><div class="sub">${esc(oneshopNote)}</div></div>
+      </div>
+      <div class="split" style="margin-top:16px">
+        <section class="card flush">
+          <div class="card-head" style="padding-bottom:12px">
+            <div><h2>Calendar</h2><p class="muted" style="font-size:13px" id="calLbl"></p></div>
+            <div class="row" style="gap:6px">
+              <button class="btn ghost sm" id="cPrev" aria-label="Previous month">‹</button>
+              <button class="btn ghost sm" id="cToday">Today</button>
+              <button class="btn ghost sm" id="cNext" aria-label="Next month">›</button>
+              <a class="btn secondary sm" href="#/new">+ New booking</a>
+            </div>
+          </div>
+          <div class="mcal" id="mcal"></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>Next 30 days</h2><a href="#/bookings" style="font-size:13.5px">See all</a></div>
+          <div class="list">${upcoming.slice(0, 8).map((b) => `
+            <div class="item clickable" data-open="${b.id}" style="cursor:pointer">
+              <div style="min-width:0"><b>${esc(b.child_name)}'s party</b>
+                <div class="muted" style="font-size:12.5px">${fmtShort(b.party_date)} · ${fmtTime(b.start_time)}${stores.length > 1 && !$('#storeSel').value ? ' · ' + esc(b.store_name) : ''}</div></div>
+              <div style="text-align:right"><div style="font-weight:700">${b.kids_coming}<span class="faint" style="font-weight:500">/${b.expected_guests}</span></div><div class="faint" style="font-size:11.5px">kids yes</div></div>
+            </div>`).join('') || '<div class="empty">No parties in the next 30 days.</div>'}</div>
+        </section>
+      </div>`;
+    renderMonth(list, gridStart);
+    $('#cPrev').onclick = () => { calMonth = shiftMonth(calMonth, -1); dashboard(); };
+    $('#cNext').onclick = () => { calMonth = shiftMonth(calMonth, 1); dashboard(); };
+    $('#cToday').onclick = () => { calMonth = today.slice(0, 7); dashboard(); };
+    $('#view').onclick = openFromClick;
+  }
+  const shiftMonth = (m, n) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); };
+  function kpi(label, value, sub, icon, bg) {
+    return `<div class="kpi"><div class="label">${esc(label)} <span class="icon" style="background:${bg}">${icon}</span></div><div class="value">${esc(value)}</div><div class="sub">${esc(sub)}</div></div>`;
+  }
+  function renderMonth(list, gridStart) {
+    const [y, m] = calMonth.split('-').map(Number);
+    $('#calLbl').textContent = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const by = {};
+    list.forEach((b) => { (by[b.party_date] = by[b.party_date] || []).push(b); });
+    let html = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="h">${d}</div>`).join('');
+    for (let i = 0; i < 42; i++) {
+      const d = addDays(gridStart, i);
+      const evs = (by[d] || []).map((b) => `<button class="ev ${['hold', 'pending_payment'].includes(b.status) ? 'hold' : storeColor(b.store_id)}" data-open="${b.id}" title="${esc(b.child_name)} · ${fmtTime(b.start_time)} · ${esc(b.store_name)}">${fmtTimeShort(b.start_time)} ${esc(b.child_name)}</button>`).join('');
+      html += `<div class="c${d.slice(0, 7) !== calMonth ? ' out' : ''}${d === today ? ' today' : ''}"><div class="d">${Number(d.slice(8))}</div>${evs}</div>`;
+    }
+    $('#mcal').innerHTML = html;
+  }
+  function openFromClick(e) {
+    const el = e.target.closest('[data-open]');
+    if (el) openBooking(Number(el.dataset.open));
+  }
+
+  // ------------------------------------------------------------------ bookings list
+  let bFilter = { status: 'active', from: today, to: '', q: '' };
+  async function bookingsView(id) {
+    $('#pageTitle').textContent = 'Parties';
+    $('#view').innerHTML = `
+      <div class="card" style="margin-bottom:16px">
+        <form class="row" id="bf">
+          <select name="status" style="width:auto"><option value="active">Booked & on hold</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="expired">Expired holds</option><option value="all">All</option></select>
+          <input type="date" name="from" style="width:auto" aria-label="From">
+          <input type="date" name="to" style="width:auto" aria-label="To">
+          <input type="search" name="q" placeholder="Search name, phone, email, ref…" style="flex:1;min-width:200px">
+          <button class="btn" type="submit">Filter</button>
+        </form>
+      </div>
+      <div class="card flush"><div class="table-wrap" id="bt"><div class="loading">Loading…</div></div></div>`;
+    const f = $('#bf');
+    f.status.value = bFilter.status; f.from.value = bFilter.from; f.to.value = bFilter.to; f.q.value = bFilter.q;
+    f.addEventListener('submit', (e) => { e.preventDefault(); bFilter = { status: f.status.value, from: f.from.value, to: f.to.value, q: f.q.value.trim() }; loadTable(); });
+    await loadTable();
+    if (id) openBooking(Number(id));
+  }
+  async function loadTable() {
+    const p = new URLSearchParams({ status: bFilter.status });
+    if (bFilter.from) p.set('from', bFilter.from);
+    if (bFilter.to) p.set('to', bFilter.to);
+    if (bFilter.q) p.set('q', bFilter.q);
+    const rows = await api(withStore('/admin/bookings?' + p));
+    $('#bt').innerHTML = rows.length ? `<table>
+      <thead><tr><th>Date</th><th>Party</th>${stores.length > 1 ? '<th>Store</th>' : ''}<th>Organizer</th><th>Package</th><th class="num">RSVP yes</th><th>Payment</th><th>Status</th></tr></thead>
+      <tbody>${rows.map((b) => `<tr class="clickable" data-open="${b.id}">
+        <td><b>${fmtShort(b.party_date)}</b><div class="muted" style="font-size:12.5px">${fmtTime(b.start_time)}–${fmtTime(b.end_time)}</div></td>
+        <td><b>${esc(b.child_name)}</b>${b.child_age ? ` <span class="muted">(${b.child_age})</span>` : ''}<div class="faint" style="font-size:12px">${esc(b.reference)}</div></td>
+        ${stores.length > 1 ? `<td>${esc(b.store_name)}</td>` : ''}
+        <td>${esc(b.organizer_name || '')}<div class="muted" style="font-size:12.5px">${esc(b.organizer_phone || '')}</div></td>
+        <td>${esc(b.package_name)}</td>
+        <td class="num"><b>${b.kids_coming}</b> <span class="faint">kids · ${b.accepted}/${b.invited} families</span></td>
+        <td>${chip(b.payment_status)}<div class="muted" style="font-size:12px">${money(b.paid_cents)} / ${money(b.total_cents)}</div></td>
+        <td>${chip(b.status)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No parties match these filters.</div>';
+    $('#bt').onclick = openFromClick;
+  }
+
+  // ------------------------------------------------------------------ booking drawer
+  function closeDrawer() { $('#drawer').hidden = true; $('#drawerBg').hidden = true; }
+  $('#drawerBg').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+
+  async function openBooking(id) {
+    const dr = $('#drawer');
+    dr.hidden = false; $('#drawerBg').hidden = false;
+    dr.innerHTML = '<div class="loading">Loading…</div>';
+    const d = await api('/admin/bookings/' + id);
+    const b = d.booking, c = d.counts;
+    const active = ['confirmed', 'hold', 'pending_payment'].includes(b.status);
+    dr.innerHTML = `
+      <div class="row between" style="margin-bottom:14px"><span class="chip plain">${esc(b.reference)}</span><button class="btn ghost sm" id="dClose">Close</button></div>
+      <div class="stack">
+        <div class="card">
+          <div class="row between" style="align-items:flex-start">
+            <div><h2 style="font-size:21px">${esc(b.child_name)}'s party${b.child_age ? ` · turning ${b.child_age}` : ''}</h2>
+              <p class="muted">${fmtDate(b.party_date)} · ${fmtTime(b.start_time)}–${fmtTime(b.end_time)}</p>
+              <p class="muted" style="font-size:13.5px">${esc(b.store_name)} · ${esc(b.package_name)} · ${b.source === 'staff' ? 'Booked by staff' : 'Booked online'}</p></div>
+            <div class="stack-sm" style="text-align:right">${chip(b.status)}<div>${chip(b.payment_status)}</div></div>
+          </div>
+          <div class="counts" style="margin-top:14px">
+            <div class="count yes"><div class="n">${c.accepted}</div><div class="t">Families yes</div></div>
+            <div class="count no"><div class="n">${c.declined}</div><div class="t">No</div></div>
+            <div class="count wait"><div class="n">${c.pending}</div><div class="t">Waiting</div></div>
+          </div>
+          <p class="muted" style="font-size:13.5px;margin-top:10px"><b style="color:var(--text)">${c.kidsComing} kid${c.kidsComing === 1 ? '' : 's'} + ${c.adultsComing} adult${c.adultsComing === 1 ? '' : 's'}</b> expected · ${b.expected_guests} kids planned at booking</p>
+        </div>
+
+        <div class="card stack-sm">
+          <h3>Organizer</h3>
+          <div class="row"><span class="avatar">${esc(initials(b.organizer_name))}</span><div><b>${esc(b.organizer_name || '')}</b>
+            <div class="muted" style="font-size:13.5px"><a href="tel:${esc(b.organizer_phone)}">${esc(b.organizer_phone || '')}</a> · <a href="mailto:${esc(b.organizer_email)}">${esc(b.organizer_email || '')}</a></div></div>
+            <span style="margin-left:auto">${b.organizer_rewards ? '<span class="chip purple">Rewards opt-in</span>' : ''}</span></div>
+          ${b.notes ? `<div class="notice" style="margin-top:6px"><b>Parent notes:</b> ${esc(b.notes)}</div>` : ''}
+          <div class="row" style="margin-top:6px"><button class="btn ghost sm" id="copyLink">Copy organizer's party link</button></div>
+        </div>
+
+        <div class="card flush">
+          <div class="card-head"><h3>Guests (${d.guests.length})</h3></div>
+          <div class="table-wrap" style="margin-top:10px">${d.guests.length ? `<table><thead><tr><th>Child</th><th>Parent</th><th>RSVP</th><th>Rewards</th><th>Attended</th></tr></thead><tbody>
+            ${d.guests.map((g) => `<tr><td><b>${esc(g.child_name)}</b>${g.status === 'accepted' ? `<div class="faint" style="font-size:12px">${g.kids_count}k · ${g.adults_count}a</div>` : ''}</td>
+              <td>${esc(g.parent_name || '')}<div class="muted" style="font-size:12px">${esc(g.phone || g.email || '')}</div></td>
+              <td>${chip(g.status)}${g.status === 'invited' && g.visited_at ? '<div class="faint" style="font-size:11.5px">opened</div>' : ''}</td>
+              <td>${g.rewards_opt_in ? chip(g.oneshop_status === 'synced' ? 'synced' : 'pending').replace('Pending', 'Opted in') : '<span class="faint">–</span>'}</td>
+              <td><select data-att="${g.id}" style="min-height:32px;padding:4px 8px;width:auto"><option value="">–</option><option value="1"${g.attended === 1 ? ' selected' : ''}>Yes</option><option value="0"${g.attended === 0 ? ' selected' : ''}>No</option></select></td></tr>`).join('')}
+            </tbody></table>` : '<div class="empty">The organizer has not added guests yet.</div>'}</div>
+        </div>
+
+        <div class="card stack-sm">
+          <h3>Party-day details</h3>
+          <div class="grid grid-2">
+            <div class="field" style="margin:0"><label for="att">Head-count on the day</label><input id="att" type="number" min="0" value="${b.attended_count ?? ''}"></div>
+            <div class="field" style="margin:0"><label for="pay">Payment status</label><select id="pay">
+              ${['unpaid', 'deposit_paid', 'paid'].map((s) => `<option value="${s}"${b.payment_status === s ? ' selected' : ''}>${s.replace('_', ' ')}</option>`).join('')}
+              ${!['unpaid', 'deposit_paid', 'paid'].includes(b.payment_status) ? `<option selected value="">${esc(b.payment_status)}</option>` : ''}</select>
+              <div class="hint">Use for balances paid in store.</div></div>
+          </div>
+          <div class="field" style="margin:0"><label for="sn">Staff notes</label><textarea id="sn">${esc(b.staff_notes || '')}</textarea></div>
+          <div class="row"><button class="btn" id="saveB">Save</button></div>
+        </div>
+
+        ${active ? `<div class="card stack-sm">
+          <h3>Change booking</h3>
+          <div class="row"><input type="date" id="rsDate" style="width:auto" min="${today}" value="${b.party_date}"><select id="rsTime" style="width:auto"><option value="">Pick a date</option></select><button class="btn secondary" id="rsBtn">Move party</button></div>
+          <div class="row" style="margin-top:8px"><button class="btn danger" id="cancelB">Cancel party</button></div>
+          <p class="hint">Refunds are issued from the Stripe dashboard; the booking updates automatically.</p>
+        </div>` : ''}
+
+        <div class="card stack-sm">
+          <h3>Payments</h3>
+          ${d.payments.length ? d.payments.map((p) => `<div class="row between"><span>${esc(p.provider)} · ${ago(p.created_at)}</span><span>${chip(p.status)} <b>${money(p.amount_cents)}</b>${p.refunded_cents ? ` <span class="muted">(−${money(p.refunded_cents)})</span>` : ''}</span></div>`).join('') : '<p class="muted">No payments recorded.</p>'}
+        </div>
+        <div class="card stack-sm">
+          <h3>Messages sent</h3>
+          ${d.messages.length ? `<div class="list">${d.messages.slice(0, 15).map((m) => `<div class="item" style="font-size:13.5px"><span>${m.channel === 'sms' ? '💬' : '✉️'} ${esc(m.purpose.replace('_', ' '))} → ${esc(m.recipient)}</span><span>${chip(m.status === 'logged' ? 'pending' : m.status === 'sent' || m.status === 'delivered' ? 'paid' : 'failed').replace(/Pending|Paid|Failed/, m.status)} <span class="faint">${ago(m.created_at)}</span></span></div>`).join('')}</div>` : '<p class="muted">None yet.</p>'}
+        </div>
+        <div class="card stack-sm">
+          <h3>History</h3>
+          ${d.history.map((h) => `<div class="row between" style="font-size:13px"><span>${esc(h.action)} <span class="faint">by ${esc(h.actor)}</span></span><span class="faint">${ago(h.created_at)}</span></div>`).join('')}
+        </div>
+      </div>`;
+    $('#dClose').onclick = closeDrawer;
+    $('#copyLink').onclick = async () => { try { await navigator.clipboard.writeText(d.partyLink); toast('Link copied'); } catch (_) { prompt('Organizer link', d.partyLink); } };
+    $$('[data-att]', dr).forEach((s) => s.addEventListener('change', async () => {
+      await api(`/admin/guests/${s.dataset.att}/attendance`, { method: 'PATCH', body: { attended: s.value === '' ? null : s.value === '1' } }); toast('Attendance saved');
+    }));
+    $('#saveB').onclick = async (e) => {
+      busy(e.currentTarget, true);
+      try {
+        const body = { staff_notes: $('#sn').value, attended_count: $('#att').value === '' ? null : Number($('#att').value) };
+        if ($('#pay').value) body.payment_status = $('#pay').value;
+        await api('/admin/bookings/' + b.id, { method: 'PATCH', body }); toast('Saved');
+      } catch (er) { toast(er.message, 'error'); }
+      busy(e.currentTarget, false);
+    };
+    if (active) {
+      const loadTimes = async () => {
+        const r = await api(`/admin/slots?storeId=${b.store_id}&date=${$('#rsDate').value}`);
+        $('#rsTime').innerHTML = r.reason ? `<option value="">${esc(r.reason)}</option>` : r.slots.map((s) => `<option value="${s.start}" ${s.remaining ? '' : 'disabled'}>${fmtTime(s.start)} · ${s.remaining}/${s.capacity} free</option>`).join('');
+      };
+      $('#rsDate').onchange = loadTimes; loadTimes();
+      $('#rsBtn').onclick = async (e) => {
+        if (!$('#rsTime').value) return;
+        busy(e.currentTarget, true);
+        try { await api(`/admin/bookings/${b.id}/reschedule`, { method: 'POST', body: { date: $('#rsDate').value, start: $('#rsTime').value } }); toast('Party moved'); openBooking(b.id); refreshBehind(); }
+        catch (er) { toast(er.message, 'error'); busy(e.currentTarget, false); }
+      };
+      $('#cancelB').onclick = async () => {
+        const reason = prompt(`Cancel ${b.child_name}'s party? This frees the slot and removes it from Google Calendar.\n\nReason (optional):`);
+        if (reason === null) return;
+        try { await api(`/admin/bookings/${b.id}/cancel`, { method: 'POST', body: { reason } }); toast('Party cancelled'); openBooking(b.id); refreshBehind(); }
+        catch (er) { toast(er.message, 'error'); }
+      };
+    }
+  }
+  function refreshBehind() {
+    const name = (location.hash.replace(/^#\/?/, '') || 'dashboard').split(/[/?]/)[0];
+    if (name === 'bookings') loadTable(); else if (name === 'dashboard') dashboard();
+  }
+
+  // ------------------------------------------------------------------ staff booking
+  async function newBooking() {
+    $('#pageTitle').textContent = 'New booking';
+    const sid = $('#storeSel').value || (stores[0] && stores[0].id);
+    const store = await api('/public/stores/' + sid);
+    $('#view').innerHTML = `
+      <div class="split">
+        <form class="card stack-sm" id="nb" novalidate>
+          <p class="muted" style="font-size:14px">For phone and walk-in bookings at <b>${esc(store.name)}</b>. The party is confirmed immediately; the organizer gets their link to invite guests.</p>
+          <div class="grid grid-2">
+            <div class="field"><label>Package</label><select name="packageId">${store.packages.map((p) => `<option value="${p.id}">${esc(p.name)} · ${money(p.price_cents)}</option>`).join('')}</select></div>
+            <div class="field"><label>Kids planned</label><input name="expectedGuests" type="number" min="1" value="${store.packages[0] ? store.packages[0].included_guests : 10}"></div>
+            <div class="field"><label>Date</label><input name="date" type="date" min="${today}" value="${today}"></div>
+            <div class="field"><label>Time</label><select name="start"></select></div>
+            <div class="field"><label>Birthday child's first name</label><input name="childName" type="text"></div>
+            <div class="field"><label>Age</label><input name="childAge" type="number" min="1" max="18"></div>
+            <div class="field"><label>Parent name</label><input name="organizerName" type="text"></div>
+            <div class="field"><label>Parent mobile</label><input name="organizerPhone" type="tel"></div>
+          </div>
+          <div class="field"><label>Parent email</label><input name="organizerEmail" type="email"></div>
+          <div class="field"><label>Payment</label><select name="paymentStatus"><option value="unpaid">Not paid yet (collect in store)</option><option value="paid">Paid in full in store</option></select></div>
+          <div class="field"><label>Notes</label><textarea name="notes"></textarea></div>
+          <label class="check strong"><input type="checkbox" name="rewardsOptIn"><span>Parent agreed to join BAM Rewards (read them the notice: “${esc(store.notices.rewards)}”)</span></label>
+          <div id="nbErr" class="notice error" hidden></div>
+          <button class="btn lg" type="submit" id="nbBtn">Create booking</button>
+        </form>
+        <div class="card"><h3>Capacity on this day</h3><p class="muted" style="font-size:13.5px;margin:4px 0 10px">Party spaces booked at each start time (set the number of spaces in Settings).</p><div id="cap" class="list"></div></div>
+      </div>`;
+    const f = $('#nb');
+    const loadSlots = async () => {
+      const r = await api(`/admin/slots?storeId=${sid}&date=${f.date.value}`);
+      f.start.innerHTML = r.reason ? `<option value="">${esc(r.reason)}</option>` : r.slots.map((s) => `<option value="${s.start}" ${s.remaining ? '' : 'disabled'}>${fmtTime(s.start)}${s.remaining ? '' : ' (full)'}</option>`).join('');
+      $('#cap').innerHTML = r.reason ? `<div class="empty">${esc(r.reason)}</div>` : r.slots.map((s) => `<div class="item"><span>${fmtTime(s.start)}–${fmtTime(s.end)}</span><span style="width:45%"><div class="meter"><i style="width:${100 * (s.capacity - s.remaining) / s.capacity}%"></i></div><div class="faint" style="font-size:12px;text-align:right">${s.capacity - s.remaining}/${s.capacity} spaces booked</div></span></div>`).join('');
+    };
+    f.date.onchange = loadSlots; loadSlots();
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault(); $('#nbErr').hidden = true; busy($('#nbBtn'), true, 'Creating…');
+      try {
+        const body = Object.fromEntries(new FormData(f).entries());
+        body.storeId = Number(sid); body.packageId = Number(body.packageId); body.rewardsOptIn = f.rewardsOptIn.checked;
+        const r = await api('/admin/bookings', { method: 'POST', body });
+        toast(`Booked ${r.reference}`); location.hash = '#/bookings/' + r.id;
+      } catch (er) { $('#nbErr').textContent = er.message; $('#nbErr').hidden = false; busy($('#nbBtn'), false); }
+    });
+  }
+
+  // ------------------------------------------------------------------ reports
+  let rRange = { from: addDays(today, -90), to: addDays(today, 60) };
+  async function reports() {
+    $('#pageTitle').textContent = 'Reports';
+    const q = `from=${rRange.from}&to=${rRange.to}`;
+    const [s, a] = await Promise.all([api(withStore('/admin/reports/summary?' + q)), api(withStore('/admin/reports/attribution?' + q))]);
+    const tot = s.byStore.reduce((acc, r) => { for (const k of ['parties', 'completed', 'cancelled', 'fees_cents', 'invited', 'responded', 'accepted', 'contacts', 'rewards_opt_ins', 'attended']) acc[k] = (acc[k] || 0) + Number(r[k] || 0); return acc; }, {});
+    const maxM = Math.max(1, ...s.byMonth.map((m) => m.parties));
+    const pct = (n, d) => (d ? Math.round((100 * n) / d) + '%' : '–');
+    const modeNote = a.mode === 'disabled' ? '<div class="notice warn">OneShop is not connected yet. Contacts and rewards opt-ins are being collected and will sync automatically once BAM provides API access.</div>'
+      : a.mode === 'mock' ? '<div class="notice warn"><b>Sample data.</b> OneShop is in mock mode until BAM provides API access. Figures below are simulated to show how the report will work.</div>' : '';
+    $('#view').innerHTML = `
+      <div class="card" style="margin-bottom:16px"><form class="row" id="rf">
+        <label style="margin:0">From</label><input type="date" name="from" value="${rRange.from}" style="width:auto">
+        <label style="margin:0">To</label><input type="date" name="to" value="${rRange.to}" style="width:auto">
+        <button class="btn" type="submit">Update</button>
+        <a class="btn ghost" style="margin-left:auto" href="/api${withStore('/admin/reports/parties.csv?' + q)}">Download CSV</a>
+      </form></div>
+      <div class="grid grid-4">
+        ${kpi('Parties booked', tot.parties || 0, `${tot.completed || 0} completed · ${tot.cancelled || 0} cancelled`, '🎈', 'var(--primary-50)')}
+        ${kpi('Party fees collected', money0(tot.fees_cents), 'Booking payments only', '💳', 'var(--green-50)')}
+        ${kpi('RSVP response rate', pct(tot.responded, tot.invited), `${tot.accepted || 0} yes of ${tot.invited || 0} invited`, '✉️', 'var(--amber-50)')}
+        ${kpi('Rewards opt-ins', tot.rewards_opt_ins || 0, `${pct(tot.rewards_opt_ins, tot.contacts)} of ${tot.contacts || 0} contacts collected`, '⭐', 'var(--purple-50)')}
+      </div>
+      <div class="split" style="margin-top:16px">
+        <section class="card flush"><div class="card-head"><h2>Parties by store</h2></div>
+          <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Store</th><th class="num">Parties</th><th class="num">Cancelled</th><th class="num">Fees</th><th class="num">Invited</th><th class="num">Yes</th><th class="num">Opt-ins</th></tr></thead>
+          <tbody>${s.byStore.map((r) => `<tr><td><b>${esc(r.name)}</b></td><td class="num">${r.parties || 0}</td><td class="num">${r.cancelled || 0}</td><td class="num">${money0(r.fees_cents)}</td><td class="num">${r.invited}</td><td class="num">${r.accepted}</td><td class="num">${r.rewards_opt_ins}</td></tr>`).join('')}</tbody></table></div></section>
+        <section class="card"><h2>Parties per month</h2>
+          <div class="bars">${s.byMonth.map((m) => `<div class="b"><span class="val">${m.parties}</span><div class="bar" style="height:${(85 * m.parties) / maxM}%"></div><span class="lbl">${new Date(m.month + '-15T00:00:00Z').toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })}</span></div>`).join('') || '<div class="empty" style="width:100%">No data</div>'}</div></section>
+      </div>
+      <section class="card flush" style="margin-top:16px">
+        <div class="card-head"><div><h2>OneShop revenue attribution</h2><p class="muted" style="font-size:13px">In-store purchases by party families who were matched in OneShop, after the party date. Reported separately from party fees. ${a.lastImport ? 'Last import ' + ago(a.lastImport) + '.' : ''}</p></div></div>
+        <div style="padding:12px 20px 0">${modeNote}</div>
+        <div class="grid grid-4" style="padding:16px 20px">
+          ${kpi('Party day', money0(a.totals.party_day), 'Spent on the day', '🎉', 'var(--pink-50)')}
+          ${kpi('Within 30 days', money0(a.totals.d30), 'Including party day', '📈', 'var(--primary-50)')}
+          ${kpi('Within 90 days', money0(a.totals.d90), 'Including party day', '📈', 'var(--primary-50)')}
+          <div class="kpi highlight"><div class="label">All tracked spend</div><div class="value">${money0(a.totals.all)}</div><div class="sub">${a.totals.matched_customers || 0} matched customers · ${a.totals.parties} parties</div></div>
+        </div>
+        <div class="table-wrap"><table class="nowrap"><thead><tr><th>Party</th>${stores.length > 1 ? '<th>Store</th>' : ''}<th class="num">Contacts</th><th class="num">Rewards</th><th class="num">Matched</th><th class="num">Party fees</th><th class="num">Party day</th><th class="num">30 days</th><th class="num">90 days</th><th class="num">All</th></tr></thead>
+          <tbody>${a.parties.map((p) => `<tr class="clickable" data-open="${p.id}"><td><b>${esc(p.child_name)}</b><div class="muted" style="font-size:12px">${fmtShort(p.party_date)}</div></td>${stores.length > 1 ? `<td>${esc(p.store_name)}</td>` : ''}
+            <td class="num">${p.contacts_total}</td><td class="num">${p.rewards_opt_ins}</td><td class="num">${p.matched_customers}</td><td class="num">${money0(p.paid_cents)}</td>
+            <td class="num">${money0(p.party_day)}</td><td class="num">${money0(p.d30)}</td><td class="num">${money0(p.d90)}</td><td class="num"><b>${money0(p.all)}</b></td></tr>`).join('') || `<tr><td colspan="10" class="empty">No parties in this range.</td></tr>`}</tbody></table></div>
+      </section>`;
+    $('#rf').addEventListener('submit', (e) => { e.preventDefault(); rRange = { from: e.target.from.value, to: e.target.to.value }; reports(); });
+    $('#view').onclick = openFromClick;
+  }
+
+  // ------------------------------------------------------------------ settings
+  async function settings() {
+    $('#pageTitle').textContent = 'Store settings';
+    const sid = $('#storeSel').value || (stores[0] && stores[0].id);
+    if (!sid) { $('#view').innerHTML = '<div class="empty card">No stores assigned.</div>'; return; }
+    const s = await api('/admin/stores/' + sid);
+    const params = new URLSearchParams(location.hash.split('?')[1] || '');
+    if (params.get('google')) history.replaceState(null, '', '#/settings');
+    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const hours = Object.fromEntries(s.hours.map((h) => [h.weekday, h]));
+    $('#view').innerHTML = `
+      ${params.get('google') === 'connected' ? '<div class="notice ok" style="margin-bottom:16px">Google Calendar connected.</div>' : ''}
+      ${!$('#storeSel').value && stores.length > 1 ? `<div class="notice" style="margin-bottom:16px">Showing <b>${esc(s.name)}</b>. Pick a store at the top right to edit another.</div>` : ''}
+      <div class="grid grid-2" style="align-items:start">
+        <form class="card stack-sm" id="sf">
+          <h2>Store &amp; capacity</h2>
+          <div class="field"><label>Store name</label><input name="name" value="${esc(s.name)}"></div>
+          <div class="field"><label>Address</label><input name="address" value="${esc(s.address || '')}"></div>
+          <div class="grid grid-2"><div class="field"><label>Phone</label><input name="phone" value="${esc(s.phone || '')}"></div><div class="field"><label>Store email (alerts)</label><input name="email" type="email" value="${esc(s.email || '')}"></div></div>
+          <div class="field"><label>Parties at the same time</label><select name="max_concurrent">${[1, 2, 3].map((n) => `<option value="${n}"${s.max_concurrent === n ? ' selected' : ''}>${n} ${n === 1 ? 'party (one party space)' : 'parties side by side'}</option>`).join('')}</select><div class="hint">How many separate party spaces this store has.</div></div>
+          <div class="grid grid-3">
+            <div class="field"><label>Party length (min)</label><input name="party_minutes" type="number" value="${s.party_minutes}"></div>
+            <div class="field"><label>Cleanup buffer (min)</label><input name="buffer_minutes" type="number" value="${s.buffer_minutes}"></div>
+            <div class="field"><label>Start every (min)</label><input name="slot_interval_min" type="number" value="${s.slot_interval_min}"></div>
+            <div class="field"><label>Min. notice (hours)</label><input name="min_notice_hours" type="number" value="${s.min_notice_hours}"></div>
+            <div class="field"><label>Book up to (days)</label><input name="max_advance_days" type="number" value="${s.max_advance_days}"></div>
+            <div class="field"><label>Online payment</label><select name="payment_mode"><option value="deposit"${s.payment_mode === 'deposit' ? ' selected' : ''}>Deposit</option><option value="full"${s.payment_mode === 'full' ? ' selected' : ''}>Full amount</option></select></div>
+          </div>
+          <div class="field"><label>Timezone</label><input name="timezone" value="${esc(s.timezone)}"></div>
+          <label class="check"><input type="checkbox" name="gcal_busy_blocks"${s.gcal_busy_blocks ? ' checked' : ''}><span>Block party times when the store's Google Calendar shows the store as busy</span></label>
+          ${isCorp() ? `<label class="check"><input type="checkbox" name="is_active"${s.is_active ? ' checked' : ''}><span>Store is taking online bookings</span></label>` : ''}
+          <button class="btn" type="submit">Save store settings</button>
+        </form>
+        <div class="stack">
+          <form class="card stack-sm" id="hf">
+            <h2>Party hours</h2><p class="muted" style="font-size:13.5px">Leave a day blank if the store doesn't host parties that day.</p>
+            ${days.map((d, i) => `<div class="row" style="gap:8px"><span style="width:96px;font-weight:550">${d}</span><input type="time" data-o="${i}" value="${hours[i] ? hours[i].open_time : ''}" style="width:auto;flex:1"><span class="faint">to</span><input type="time" data-c="${i}" value="${hours[i] ? hours[i].close_time : ''}" style="width:auto;flex:1"></div>`).join('')}
+            <button class="btn" type="submit">Save hours</button>
+          </form>
+          <div class="card stack-sm">
+            <h2>Closed dates</h2>
+            <div class="list">${s.blackouts.map((b) => `<div class="item"><span><b>${fmtShort(b.date)}</b> <span class="muted">${esc(b.reason || '')}</span></span><button class="btn ghost sm" data-bo="${b.id}">Remove</button></div>`).join('') || '<p class="muted">None.</p>'}</div>
+            <form class="row" id="bof"><input type="date" name="date" min="${today}" style="width:auto"><input name="reason" placeholder="Reason (optional)" style="flex:1;min-width:140px"><button class="btn secondary" type="submit">Add</button></form>
+          </div>
+          <div class="card stack-sm">
+            <h2>Google Calendar</h2>
+            ${!ctx.googleEnabled ? '<div class="notice warn">Google Calendar is not configured on the server yet (needs a Google OAuth client).</div>' : s.gcal_connected
+              ? `<p>Connected as <b>${esc(s.gcal_connected_email || 'Google account')}</b></p>
+                 <div class="row"><select id="calSel" style="flex:1"><option>${esc(s.gcal_calendar_id || 'primary')}</option></select><button class="btn secondary sm" id="calSave">Use this calendar</button></div>
+                 <div class="row"><button class="btn ghost sm" id="gSync">Sync busy times now</button><button class="btn danger sm" id="gDisc">Disconnect</button></div>`
+              : '<p class="muted" style="font-size:14px">Connect the store\'s Google Calendar so confirmed parties appear there automatically and busy times block bookings.</p><button class="btn" id="gConn">Connect Google Calendar</button>'}
+          </div>
+        </div>
+      </div>
+      <section class="card stack-sm" style="margin-top:16px">
+        <div class="row between"><h2>Party packages</h2><button class="btn secondary sm" id="pkgAdd">+ Add package</button></div>
+        <div id="pkgs" class="stack-sm">${s.packages.map(pkgForm).join('')}</div>
+      </section>`;
+
+    const sf = $('#sf');
+    sf.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(sf).entries());
+      body.gcal_busy_blocks = sf.gcal_busy_blocks.checked;
+      if (sf.is_active) body.is_active = sf.is_active.checked;
+      try { await api('/admin/stores/' + sid, { method: 'PUT', body }); toast('Store settings saved'); } catch (er) { toast(er.message, 'error'); }
+    });
+    $('#hf').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const hrs = days.map((_, i) => ({ weekday: i, open_time: $(`[data-o="${i}"]`).value, close_time: $(`[data-c="${i}"]`).value })).filter((h) => h.open_time && h.close_time);
+      try { await api(`/admin/stores/${sid}/hours`, { method: 'PUT', body: { hours: hrs } }); toast('Hours saved'); } catch (er) { toast(er.message, 'error'); }
+    });
+    $('#bof').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await api(`/admin/stores/${sid}/blackouts`, { method: 'POST', body: { date: e.target.date.value, reason: e.target.reason.value } }); settings(); } catch (er) { toast(er.message, 'error'); }
+    });
+    $$('[data-bo]').forEach((b) => b.addEventListener('click', async () => { await api(`/admin/stores/${sid}/blackouts/${b.dataset.bo}`, { method: 'DELETE', body: {} }); settings(); }));
+    if ($('#gConn')) $('#gConn').onclick = async () => { try { const r = await api(`/admin/stores/${sid}/google/connect`, { method: 'POST', body: {} }); location.href = r.url; } catch (er) { toast(er.message, 'error'); } };
+    if ($('#gDisc')) $('#gDisc').onclick = async () => { if (!confirm('Disconnect Google Calendar for this store?')) return; await api(`/admin/stores/${sid}/google/disconnect`, { method: 'POST', body: {} }); settings(); };
+    if ($('#gSync')) $('#gSync').onclick = async (e) => { busy(e.currentTarget, true); try { const r = await api(`/admin/stores/${sid}/google/sync`, { method: 'POST', body: {} }); toast(`Synced ${r.busyBlocks} busy blocks`); } catch (er) { toast(er.message, 'error'); } busy(e.currentTarget, false); };
+    if ($('#calSel')) {
+      api(`/admin/stores/${sid}/google/calendars`).then((cals) => {
+        $('#calSel').innerHTML = cals.map((c) => `<option value="${esc(c.id)}"${c.id === s.gcal_calendar_id || (c.primary && s.gcal_calendar_id === 'primary') ? ' selected' : ''}>${esc(c.name)}${c.primary ? ' (primary)' : ''}</option>`).join('');
+      }).catch(() => {});
+      $('#calSave').onclick = async () => { await api(`/admin/stores/${sid}/google/calendar`, { method: 'PUT', body: { calendarId: $('#calSel').value } }); toast('Calendar saved'); };
+    }
+    $('#pkgAdd').onclick = () => { $('#pkgs').insertAdjacentHTML('beforeend', pkgForm({ id: '', name: '', description: '', price_cents: 0, deposit_cents: 0, included_guests: 10, extra_guest_cents: 0, max_guests: 20, is_active: 1, sort_order: 0 })); };
+    $('#pkgs').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const d = (n) => Math.round(Number(f[n].value || 0) * 100);
+      const body = { name: f.name.value, description: f.description.value, price_cents: d('price'), deposit_cents: d('deposit'), extra_guest_cents: d('extra'), included_guests: Number(f.included_guests.value), max_guests: Number(f.max_guests.value), is_active: f.is_active.checked, sort_order: Number(f.sort_order.value || 0) };
+      try {
+        if (f.dataset.id) await api(`/admin/stores/${sid}/packages/${f.dataset.id}`, { method: 'PUT', body });
+        else await api(`/admin/stores/${sid}/packages`, { method: 'POST', body });
+        toast('Package saved'); settings();
+      } catch (er) { toast(er.message, 'error'); }
+    });
+  }
+  function pkgForm(p) {
+    const $d = (c) => (Number(c || 0) / 100).toFixed(2);
+    return `<form class="card" style="background:var(--surface-2);box-shadow:none" data-id="${p.id}">
+      <div class="grid grid-4" style="gap:10px">
+        <div class="field" style="grid-column:span 2"><label>Name</label><input name="name" value="${esc(p.name)}"></div>
+        <div class="field"><label>Price ($)</label><input name="price" type="number" step="0.01" value="${$d(p.price_cents)}"></div>
+        <div class="field"><label>Deposit ($)</label><input name="deposit" type="number" step="0.01" value="${$d(p.deposit_cents)}"></div>
+        <div class="field" style="grid-column:span 2"><label>Description</label><input name="description" value="${esc(p.description || '')}"></div>
+        <div class="field"><label>Kids included</label><input name="included_guests" type="number" value="${p.included_guests}"></div>
+        <div class="field"><label>Extra kid ($)</label><input name="extra" type="number" step="0.01" value="${$d(p.extra_guest_cents)}"></div>
+        <div class="field"><label>Max kids</label><input name="max_guests" type="number" value="${p.max_guests}"></div>
+        <div class="field"><label>Sort order</label><input name="sort_order" type="number" value="${p.sort_order || 0}"></div>
+      </div>
+      <div class="row between"><label class="check" style="padding:8px 12px"><input type="checkbox" name="is_active"${p.is_active ? ' checked' : ''}><span>Available to book</span></label><button class="btn sm" type="submit">Save package</button></div>
+    </form>`;
+  }
+
+  // ------------------------------------------------------------------ users (corporate)
+  async function users() {
+    $('#pageTitle').textContent = 'Users';
+    const list = await api('/admin/users');
+    const sName = (id) => (stores.find((s) => s.id === id) || {}).name || id;
+    $('#view').innerHTML = `
+      <div class="split">
+        <section class="card flush"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Role</th><th>Stores</th><th>Last sign-in</th><th></th></tr></thead><tbody>
+          ${list.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="muted" style="font-size:12.5px">${esc(x.email)}</div></td><td>${x.role === 'corporate_admin' ? '<span class="chip purple">Corporate</span>' : '<span class="chip blue">Store</span>'}</td>
+            <td style="font-size:13px">${x.role === 'corporate_admin' ? 'All' : x.storeIds.map((i) => esc(sName(i))).join(', ') || '<span class="faint">None</span>'}</td>
+            <td class="muted" style="font-size:13px">${x.last_login_at ? ago(x.last_login_at) : 'Never'}</td>
+            <td>${x.is_active ? (x.id !== me.id ? `<button class="btn ghost sm" data-deact="${x.id}">Deactivate</button>` : '') : `<button class="btn ghost sm" data-act="${x.id}">Reactivate</button>`}</td></tr>`).join('')}
+        </tbody></table></div></section>
+        <form class="card stack-sm" id="uf">
+          <h2>Add a user</h2>
+          <div class="field"><label>Name</label><input name="name"></div>
+          <div class="field"><label>Email</label><input name="email" type="email"></div>
+          <div class="field"><label>Temporary password (10+ characters)</label><input name="password" type="text" autocomplete="new-password"></div>
+          <div class="field"><label>Role</label><select name="role"><option value="store_user">Store owner / staff</option><option value="corporate_admin">Corporate admin</option></select></div>
+          <div class="field"><label>Stores</label>${stores.map((s) => `<label class="check" style="margin-bottom:6px;padding:8px 12px"><input type="checkbox" name="store" value="${s.id}"><span>${esc(s.name)}</span></label>`).join('')}</div>
+          <button class="btn" type="submit">Create user</button>
+        </form>
+      </div>`;
+    $('#uf').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        await api('/admin/users', { method: 'POST', body: { name: f.name.value, email: f.email.value, password: f.password.value, role: f.role.value, storeIds: $$('[name=store]:checked', f).map((c) => Number(c.value)) } });
+        toast('User created'); users();
+      } catch (er) { toast(er.message, 'error'); }
+    });
+    $('#view').onclick = async (e) => {
+      const b = e.target.closest('[data-deact],[data-act]'); if (!b) return;
+      const id = b.dataset.deact || b.dataset.act;
+      await api('/admin/users/' + id, { method: 'PUT', body: { is_active: !!b.dataset.act } }); users();
+    };
+  }
+
+  // ------------------------------------------------------------------ system (corporate)
+  async function system() {
+    $('#pageTitle').textContent = 'Integrations & health';
+    const s = await api('/admin/integrations');
+    const ok = (v, label) => `<div class="item"><span>${label}</span>${v ? '<span class="chip green">Connected</span>' : '<span class="chip amber">Not configured</span>'}</div>`;
+    $('#view').innerHTML = `
+      <div class="grid grid-2" style="align-items:start">
+        <section class="card"><h2 style="margin-bottom:8px">Services</h2><div class="list">
+          <div class="item"><span>Payments</span><span class="chip ${s.payments === 'stripe' ? 'green' : 'amber'}">${s.payments === 'stripe' ? 'Stripe' : 'Test mode (mock)'}</span></div>
+          ${ok(s.email, 'Email (Hostinger SMTP)')}${ok(s.sms, 'SMS (Twilio)')}${ok(s.google, 'Google Calendar app')}
+          <div class="item"><span>OneShop</span><span class="chip ${s.oneshop === 'live' ? 'green' : 'amber'}">${s.oneshop}</span></div>
+        </div></section>
+        <section class="card"><h2 style="margin-bottom:8px">OneShop contact sync</h2><div class="list">
+          ${s.oneshopContacts.map((r) => `<div class="item"><span>${chip(r.oneshop_status)}</span><b>${r.n}</b></div>`).join('') || '<p class="muted">No contacts yet.</p>'}
+        </div></section>
+        <section class="card"><h2 style="margin-bottom:8px">Store calendars</h2><div class="list">
+          ${s.stores.map((x) => `<div class="item"><span>${esc(x.name)}</span>${x.gcal_connected_email ? `<span class="chip green">${esc(x.gcal_connected_email)}</span>` : '<span class="chip plain">Not connected</span>'}</div>`).join('')}
+        </div></section>
+        <section class="card"><h2 style="margin-bottom:8px">Background jobs (7 days)</h2><div class="list">
+          ${s.jobs.map((j) => `<div class="item" style="font-size:13.5px"><span>${esc(j.type)}</span><span>${chip(j.status === 'done' ? 'paid' : j.status === 'failed' ? 'failed' : 'pending').replace(/Paid|Failed|Pending/, j.status)} <b>${j.n}</b></span></div>`).join('') || '<p class="muted">No jobs yet.</p>'}
+        </div></section>
+      </div>
+      <section class="card" style="margin-top:16px">
+        <div class="row between"><h2>Failures needing attention</h2><button class="btn secondary sm" id="retry">Retry all failed</button></div>
+        <div class="list" style="margin-top:8px">
+          ${s.failedJobs.map((j) => `<div class="item" style="font-size:13.5px"><span><b>${esc(j.type)}</b> #${j.id} · ${j.attempts} attempts<div class="muted">${esc(j.last_error || '')}</div></span><span class="faint">${ago(j.created_at)}</span></div>`).join('')}
+          ${s.webhookErrors.map((w) => `<div class="item" style="font-size:13.5px"><span><b>${esc(w.provider)} webhook</b> ${esc(w.event_type)}<div class="muted">${esc(w.error)}</div></span><span class="faint">${ago(w.created_at)}</span></div>`).join('')}
+          ${!s.failedJobs.length && !s.webhookErrors.length ? '<p class="muted">Nothing failing. 🎉</p>' : ''}
+        </div>
+      </section>`;
+    $('#retry').onclick = async () => { const r = await api('/admin/integrations/retry-failed', { method: 'POST', body: {} }); toast(`Retrying ${r.jobs} jobs and ${r.contacts} contacts`); system(); };
+  }
+
+  boot();
+})();

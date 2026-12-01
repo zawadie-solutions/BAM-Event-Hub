@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Your Party · BAM Events Hub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <a class="brand" href="/"><span class="logo">BAM</span> Events Hub</a>
+      <span class="chip plain" id="ref"></span>
+    </header>
+  </div>
+  <main class="narrow stack" style="max-width:760px;padding-bottom:40px">
+    <div id="banner"></div>
+
+    <div class="invite-hero">
+      <p style="font-weight:600;font-size:13px;text-transform:uppercase;letter-spacing:.06em">Birthday party</p>
+      <h1 id="title">Loading…</h1>
+      <p id="when" style="margin-top:6px"></p>
+      <p id="where" style="font-size:14px"></p>
+    </div>
+
+    <section class="card" id="rsvps">
+      <div class="card-head">
+        <h2>Who's coming</h2>
+        <span class="faint" style="font-size:12.5px" id="updated"></span>
+      </div>
+      <div class="counts" id="counts">
+        <div class="count yes"><div class="n" id="cYes">0</div><div class="t">Coming</div></div>
+        <div class="count no"><div class="n" id="cNo">0</div><div class="t">Can't come</div></div>
+        <div class="count wait"><div class="n" id="cWait">0</div><div class="t">No reply yet</div></div>
+      </div>
+      <p class="muted" style="font-size:13.5px;margin-top:10px" id="headcount"></p>
+      <div class="tabs" style="margin-top:16px" id="tabs">
+        <button class="on" data-f="all">All</button><button data-f="accepted">Coming</button><button data-f="declined">Can't come</button><button data-f="waiting">No reply</button>
+      </div>
+      <div class="list" id="guestList"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="sendInvites" hidden>Send invitations</button>
+        <button class="btn ghost" id="resend" hidden>Remind guests who haven't replied</button>
+      </div>
+    </section>
+
+    <section class="card" id="addCard">
+      <h2>Invite guests</h2>
+      <p class="muted" style="font-size:14px;margin:4px 0 14px">Add each child and a parent's mobile number and/or email. Each family gets their own RSVP link by text and/or email.</p>
+      <form id="addForm" class="stack-sm" novalidate>
+        <div id="rows" class="stack-sm"></div>
+        <div class="row">
+          <button type="button" class="btn ghost sm" id="addRow">+ Add another guest</button>
+        </div>
+        <div id="addError" class="notice error" hidden></div>
+        <button type="submit" class="btn lg block" id="addSubmit">Add guests &amp; send invitations</button>
+      </form>
+    </section>
+
+    <section class="card stack-sm">
+      <h2>RSVP alerts</h2>
+      <p class="muted" style="font-size:14px">We'll message you every time a guest responds.</p>
+      <div class="seg" id="notify">
+        <button data-v="both">Text + email</button><button data-v="sms">Text only</button><button data-v="email">Email only</button><button data-v="none">Off</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 style="margin-bottom:10px">Party details</h2>
+      <div id="details"></div>
+    </section>
+    <p class="hint" style="text-align:center">Keep this link private. Anyone with it can manage this party's guest list.</p>
+  </main>
+  <script src="/assets/common.js"></script>
+  <script src="/assets/party.js"></script>
+</body>
+</html>

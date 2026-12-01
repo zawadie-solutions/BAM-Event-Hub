@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>You're Invited! · BAM Events Hub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <main class="narrow stack" style="padding-top:20px;padding-bottom:40px;max-width:560px">
+    <div class="invite-hero">
+      <p style="font-size:34px;line-height:1">🎈</p>
+      <p style="font-weight:600;font-size:13px;text-transform:uppercase;letter-spacing:.06em;margin-top:8px" id="to">You're invited</p>
+      <h1 id="title">Loading…</h1>
+      <p id="when" style="margin-top:8px;font-weight:600"></p>
+      <p id="where" style="font-size:14px"></p>
+    </div>
+
+    <div id="done" hidden></div>
+
+    <form class="card stack" id="form" novalidate hidden>
+      <div>
+        <h2 id="q">Can you come?</h2>
+        <p class="muted" style="font-size:14px" id="deadline"></p>
+      </div>
+      <div class="big-choice" role="radiogroup" aria-label="RSVP">
+        <button type="button" class="yes" data-r="accepted" role="radio" aria-checked="false">🎉 Yes, we'll be there</button>
+        <button type="button" class="no" data-r="declined" role="radio" aria-checked="false">Sorry, can't make it</button>
+      </div>
+      <div id="counts" class="grid grid-2" hidden>
+        <div class="field" style="margin:0"><label for="kids">Kids coming</label><select id="kids"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
+        <div class="field" style="margin:0"><label for="adults">Adults coming</label><select id="adults"><option>0</option><option selected>1</option><option>2</option><option>3</option></select></div>
+      </div>
+      <div>
+        <div class="field"><label for="parentName">Parent / guardian name</label><input id="parentName" type="text" maxlength="150" autocomplete="name" required></div>
+        <div class="grid grid-2">
+          <div class="field"><label for="phone">Mobile phone</label><input id="phone" type="tel" autocomplete="tel" placeholder="(555) 555-0123"></div>
+          <div class="field"><label for="email">Email</label><input id="email" type="email" autocomplete="email"></div>
+        </div>
+        <p class="hint" style="margin-top:-6px">We'll only use these to send party updates, unless you choose below.</p>
+      </div>
+      <div class="stack-sm">
+        <label class="check strong"><input type="checkbox" id="rewards"><span id="rewardsText"></span></label>
+        <label class="check"><input type="checkbox" id="marketing"><span id="marketingText"></span></label>
+      </div>
+      <div id="err" class="notice error" hidden></div>
+      <button class="btn lg block" type="submit" id="submit">Send RSVP</button>
+    </form>
+    <p class="footer" style="padding:0">Sent with BAM Events Hub</p>
+  </main>
+  <script src="/assets/common.js"></script>
+  <script src="/assets/rsvp.js"></script>
+</body>
+</html>

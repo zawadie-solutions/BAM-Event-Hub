@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Test Payment · BAM Events Hub</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <main class="narrow stack" style="padding-top:48px">
+    <div class="notice warn"><b>Development test checkout.</b> No real payment is taken. In staging and production this step is Stripe's secure hosted checkout page.</div>
+    <div class="card stack">
+      <h2 id="title">Party payment</h2>
+      <div id="lines" class="muted">Loading…</div>
+      <button class="btn lg block" id="pay" disabled>Simulate successful payment</button>
+      <a class="btn ghost block" id="cancel" href="/">Cancel</a>
+    </div>
+  </main>
+  <script src="/assets/common.js"></script>
+  <script src="/assets/pay-mock.js"></script>
+</body>
+</html>

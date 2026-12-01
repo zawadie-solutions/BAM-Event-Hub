@@ -1,0 +1,32 @@
+{
+  "name": "bam-events-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BAM Events Hub - multi-store birthday party booking, payments, RSVP and OneShop revenue attribution.",
+  "main": "server.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "migrate": "node scripts/migrate.js",
+    "seed": "node scripts/seed.js",
+    "cron:jobs": "node scripts/cron-jobs.js",
+    "cron:sync": "node scripts/cron-sync.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-mysql-session": "^3.0.3",
+    "express-rate-limit": "^8.7.5",
+    "express-session": "^1.19.0",
+    "helmet": "^8.3.0",
+    "mysql2": "^3.26.0",
+    "nodemailer": "^10.6.2",
+    "stripe": "^23.2.0"
+  }
+}

@@ -321,7 +321,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* store picker band */
 .band-navy { position: relative; background: var(--navy); color: #fff; margin-top: 10px; }
 .band-navy::before { content: ''; position: absolute; left: 0; right: 0; top: -10px; height: 10px; background: var(--studs-navy) repeat-x; }
-.hero + .band-navy { margin-top: 0; } /* studs sit straight on the yellow hero */
 .band-navy .section-title { color: #fff; }
 .band-navy .section-head p { color: rgba(255,255,255,.8); }
 .store-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px; }

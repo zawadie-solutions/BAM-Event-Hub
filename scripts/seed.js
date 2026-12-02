@@ -1,15 +1,16 @@
-// Seeds 3 pilot stores (placeholder names - rename in Settings), packages, hours and the first
-// corporate admin. Admin credentials come from SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD in .env.
+// Seeds the 3 pilot stores (Dallas-Fort Worth Bricks & Minifigs locations), packages, hours and the
+// first corporate admin. Admin credentials come from SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD in .env.
 // Use --demo to also create sample parties, guests and RSVPs for a walkthrough.
+// Store details came from public listings (Dec 2026); confirm phone numbers with each store.
 const bcrypt = require('bcryptjs');
 const config = require('../src/config');
 const db = require('../src/db');
 const u = require('../src/util');
 
 const STORES = [
-  { name: 'Pilot Store 1', slug: 'pilot-store-1', max_concurrent: 1, address: 'Address to be confirmed' },
-  { name: 'Pilot Store 2', slug: 'pilot-store-2', max_concurrent: 2, address: 'Address to be confirmed' },
-  { name: 'Pilot Store 3', slug: 'pilot-store-3', max_concurrent: 3, address: 'Address to be confirmed' },
+  { name: 'Bricks & Minifigs Grapevine', slug: 'grapevine-tx', max_concurrent: 1, address: '2101 Harwood Rd, Ste 124, Bedford, TX 76021', phone: '(682) 503-6191' },
+  { name: 'Bricks & Minifigs Keller', slug: 'keller-tx', max_concurrent: 2, address: '5860 N Tarrant Pkwy, Ste 100, Fort Worth, TX 76244', phone: null },
+  { name: 'Bricks & Minifigs McKinney', slug: 'mckinney-tx', max_concurrent: 3, address: '1411 N Custer Rd, Ste 200, McKinney, TX 75071', phone: '(214) 548-4938' },
 ];
 const PACKAGES = [
   { name: 'Classic Party', description: '2 hours, party space, host, invitations for up to 10 kids.', price_cents: 22500, deposit_cents: 7500, included_guests: 10, extra_guest_cents: 1500, max_guests: 20, sort_order: 1 },
@@ -25,7 +26,7 @@ const PACKAGES = [
   const storeIds = [];
   if (Number(n) === 0) {
     for (const s of STORES) {
-      const [ins] = await db.pool.query('INSERT INTO stores SET ?', [{ ...s, timezone: 'America/New_York', party_minutes: 120, buffer_minutes: 30, slot_interval_min: 60, min_notice_hours: 48, payment_mode: 'deposit' }]);
+      const [ins] = await db.pool.query('INSERT INTO stores SET ?', [{ ...s, timezone: 'America/Chicago', party_minutes: 120, buffer_minutes: 30, slot_interval_min: 60, min_notice_hours: 48, payment_mode: 'deposit' }]);
       storeIds.push(ins.insertId);
       for (const p of PACKAGES) await db.pool.query('INSERT INTO packages SET ?', [{ ...p, store_id: ins.insertId }]);
       // Fri 3-8pm, Sat/Sun 10am-6pm
@@ -73,11 +74,11 @@ async function demo(storeIds) {
     const org = parents[k % parents.length];
     const [b] = await db.pool.query(
       `INSERT INTO bookings (reference, store_id, package_id, party_date, start_time, end_time, status, child_name, child_age, expected_guests,
-        total_cents, due_now_cents, paid_cents, payment_status, manage_token, rsvp_deadline, confirmed_at, attended_count)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(),?)`,
+        total_cents, due_now_cents, paid_cents, payment_status, manage_token, share_token, rsvp_deadline, confirmed_at, attended_count)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(),?)`,
       [u.reference(), storeId, pkg.id, date, start, end, status, kids[k % kids.length], 5 + (k % 6), pkg.included_guests,
         pkg.price_cents, pkg.deposit_cents, status === 'completed' ? pkg.price_cents : pkg.deposit_cents, status === 'completed' ? 'paid' : 'deposit_paid',
-        u.token(), u.addDays(date, -3), status === 'completed' ? 9 + (k % 4) : null]);
+        u.token(), u.token(), u.addDays(date, -3), status === 'completed' ? 9 + (k % 4) : null]);
     const [c] = await db.pool.query("INSERT INTO contacts (store_id, booking_id, role, name, email, phone, rewards_opt_in, oneshop_status) VALUES (?,?,'organizer',?,?,?,1,'pending')",
       [storeId, b.insertId, org, `${org.split(' ')[0].toLowerCase()}.${k}@example.com`, `+1555010${String(1000 + k).slice(-4)}`]);
     await db.query('UPDATE bookings SET organizer_contact_id=? WHERE id=?', [c.insertId, b.insertId]);

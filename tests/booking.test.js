@@ -10,8 +10,9 @@ const u = require('../src/util');
 const { peakConcurrency } = require('../src/services/availability');
 
 const created = [];
-async function makeStore(maxConcurrent) {
-  const [s] = await db.pool.query('INSERT INTO stores SET ?', [{ name: `Test ${Date.now()}-${maxConcurrent}`, slug: `test-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, timezone: 'America/New_York', max_concurrent: maxConcurrent, party_minutes: 120, buffer_minutes: 30, slot_interval_min: 60, min_notice_hours: 0, payment_mode: 'deposit', gcal_busy_blocks: 1 }]);
+// onePerDay=0 tests the time-slot capacity rules; onePerDay=1 is the "one party per space per day" setting.
+async function makeStore(maxConcurrent, { onePerDay = 0 } = {}) {
+  const [s] = await db.pool.query('INSERT INTO stores SET ?', [{ name: `Test ${Date.now()}-${maxConcurrent}`, slug: `test-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, timezone: 'America/New_York', max_concurrent: maxConcurrent, party_minutes: 120, buffer_minutes: 30, slot_interval_min: 60, min_notice_hours: 0, payment_mode: 'deposit', gcal_busy_blocks: 1, one_party_per_day: onePerDay }]);
   const [p] = await db.pool.query('INSERT INTO packages SET ?', [{ store_id: s.insertId, name: 'Test', price_cents: 20000, deposit_cents: 5000, included_guests: 10, extra_guest_cents: 1000, max_guests: 20 }]);
   const rows = [0, 1, 2, 3, 4, 5, 6].map((wd) => [s.insertId, wd, '09:00', '20:00']);
   await db.query('INSERT INTO store_hours (store_id, weekday, open_time, close_time) VALUES ?', [rows]);
@@ -91,6 +92,38 @@ test('RSVP: unique links, counts, contact + consent recorded, organizer notified
   assert.strictEqual(consents.length, 2);
   const jobs = await db.query("SELECT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.channel')) AS ch FROM jobs WHERE type='notify.rsvp_received' AND JSON_EXTRACT(payload,'$.guestId')=?", [guests[0].id]);
   assert.deepStrictEqual(jobs.map((j) => j.ch).sort(), ['email', 'sms']);
+});
+
+test('one party per space per day: booked date disappears, cancelling brings it back', async () => {
+  const { monthAvailability } = require('../src/services/availability');
+  const ids = await makeStore(1, { onePerDay: 1 });
+  const store = await db.one('SELECT * FROM stores WHERE id=?', [ids.storeId]);
+  const dayOpen = async () => (await monthAvailability(store, futureDate.slice(0, 7))).find((d) => d.date === futureDate).available;
+  assert.strictEqual(await dayOpen(), true);
+  const a = await bookings.create(input(ids, 1, '10:00'));
+  await bookings.markPaid({ bookingId: a.bookingId, provider: 'mock', providerRef: 'mock_' + a.reference, amountCents: 5000 });
+  assert.strictEqual(await dayOpen(), false);
+  await assert.rejects(bookings.create(input(ids, 2, '16:00')), (e) => e.status === 409);
+  await bookings.cancel(a.bookingId, { user: null, reason: 'test' });
+  assert.strictEqual(await dayOpen(), true);
+  await bookings.create(input(ids, 3, '16:00'));
+});
+
+test('party RSVP link: guests add themselves, same family updates instead of duplicating', async () => {
+  const ids = await makeStore(1);
+  const a = await bookings.create(input(ids, 5, '13:00'));
+  await bookings.markPaid({ bookingId: a.bookingId, provider: 'mock', providerRef: 'mock_' + a.reference, amountCents: 5000 });
+  const { share_token: share } = await db.one('SELECT share_token FROM bookings WHERE id=?', [a.bookingId]);
+  assert.strictEqual(String(share).length, 43);
+  const party = await rsvp.partyByShareToken(share);
+  const r1 = await rsvp.joinViaLink(party, { childName: 'Mia', parentName: 'Sam Lee', email: 'sam.lee@example.com', response: 'accepted', kidsCount: 2, adultsCount: 1 });
+  assert.strictEqual(r1.response, 'accepted');
+  const r2 = await rsvp.joinViaLink(party, { childName: 'mia', parentName: 'Sam Lee', email: 'sam.lee@example.com', response: 'declined' });
+  assert.strictEqual(r2.token, r1.token);
+  const gs = await db.query('SELECT status, via_link FROM guests WHERE booking_id=?', [a.bookingId]);
+  assert.deepStrictEqual(gs.map((g) => [g.status, g.via_link]), [['declined', 1]]);
+  // the link only works for its own party
+  assert.strictEqual(await rsvp.partyByShareToken(u.token()), null);
 });
 
 test.after(async () => {

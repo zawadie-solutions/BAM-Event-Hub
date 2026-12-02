@@ -64,6 +64,14 @@ async function finish(id, status, providerId = null, error = null) {
 // logText: what is stored in the messages table (use it to keep secrets such as reset links out of the DB).
 async function sendEmail({ to, subject, text, html, bookingId, guestId, purpose, logText }) {
   const id = await record({ channel: 'email', to, subject, text: logText || text, bookingId, guestId, purpose });
+  // Test mode (EMAIL_REDIRECT_TO): send to the tester's inbox and say who it was really for.
+  if (config.email.redirectTo && config.email.redirectTo.toLowerCase() !== String(to).toLowerCase()) {
+    const note = `[Test copy - this email was for ${to}]`;
+    subject = `[Test → ${to}] ${subject}`;
+    text = `${note}\n\n${text}`;
+    if (html) html = html.replace(/<body([^>]*)>/, `<body$1><div style="background:#fff4c2;color:#5c4400;padding:10px 16px;font:13px Arial,sans-serif">${note.replace(/[<>&]/g, '')}</div>`);
+    to = config.email.redirectTo;
+  }
   if (resendConfigured()) {
     try {
       const resendId = await sendViaResend({ to, subject, text, html, messageId: id });

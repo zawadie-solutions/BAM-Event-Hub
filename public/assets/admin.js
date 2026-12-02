@@ -221,7 +221,8 @@
             <div class="muted" style="font-size:13.5px"><a href="tel:${esc(b.organizer_phone)}">${esc(b.organizer_phone || '')}</a> · <a href="mailto:${esc(b.organizer_email)}">${esc(b.organizer_email || '')}</a></div></div>
             <span style="margin-left:auto">${b.organizer_rewards ? '<span class="chip purple">Rewards opt-in</span>' : ''}</span></div>
           ${b.notes ? `<div class="notice" style="margin-top:6px"><b>Parent notes:</b> ${esc(b.notes)}</div>` : ''}
-          <div class="row" style="margin-top:6px"><button class="btn ghost sm" id="copyLink">Copy organizer's party link</button></div>
+          <div class="row" style="margin-top:6px"><button class="btn ghost sm" id="copyLink">Copy organizer's party link</button>${d.shareLink ? '<button class="btn ghost sm" id="copyShare">Copy party RSVP link</button>' : ''}</div>
+          <p class="hint">The party RSVP link is the one link guests use to reply. It only works for this party.</p>
         </div>
 
         <div class="card flush">
@@ -259,7 +260,8 @@
         </div>
         <div class="card stack-sm">
           <h3>Messages sent</h3>
-          ${d.messages.length ? `<div class="list">${d.messages.slice(0, 15).map((m) => `<div class="item" style="font-size:13.5px"><span>${m.channel === 'sms' ? '💬' : '✉️'} ${esc(m.purpose.replace('_', ' '))} → ${esc(m.recipient)}</span><span>${chip(m.status === 'logged' ? 'pending' : m.status === 'sent' || m.status === 'delivered' ? 'paid' : 'failed').replace(/Pending|Paid|Failed/, m.status)} <span class="faint">${ago(m.created_at)}</span></span></div>`).join('')}</div>` : '<p class="muted">None yet.</p>'}
+          <p class="hint" style="margin-top:-4px">Every email and text the system sent for this party, newest first. Sent automatically: booking confirmation, guest invitations, an alert to the parent on every RSVP, a reminder 2 days before, and a thank-you the day after.</p>
+          ${d.messages.length ? `<div class="list">${d.messages.slice(0, 25).map(messageRow).join('')}</div>` : '<p class="muted">None yet.</p>'}
         </div>
         <div class="card stack-sm">
           <h3>History</h3>
@@ -268,6 +270,7 @@
       </div>`;
     $('#dClose').onclick = closeDrawer;
     $('#copyLink').onclick = async () => { try { await navigator.clipboard.writeText(d.partyLink); toast('Link copied'); } catch (_) { prompt('Organizer link', d.partyLink); } };
+    if ($('#copyShare')) $('#copyShare').onclick = async () => { try { await navigator.clipboard.writeText(d.shareLink); toast('RSVP link copied'); } catch (_) { prompt('Party RSVP link', d.shareLink); } };
     $$('[data-att]', dr).forEach((s) => s.addEventListener('change', async () => {
       await api(`/admin/guests/${s.dataset.att}/attendance`, { method: 'PATCH', body: { attended: s.value === '' ? null : s.value === '1' } }); toast('Attendance saved');
     }));
@@ -306,6 +309,21 @@
       };
     }
   }
+  const MSG_PURPOSE = { confirmation: 'Booking confirmation', invite: 'Invitation', rsvp_notice: 'RSVP alert to parent', reminder: 'Party reminder', thank_you: 'Thank-you', staff_alert: 'Alert to store', password_reset: 'Password reset' };
+  const MSG_STATUS = {
+    sent: ['green', 'Sent'], delivered: ['green', 'Delivered'], failed: ['red', 'Failed'], queued: ['amber', 'Sending'],
+    logged: ['plain', 'Not sent (texting not set up)'],
+  };
+  function messageRow(m) {
+    const [cls, label] = MSG_STATUS[m.status] || ['plain', m.status];
+    const shown = m.status === 'logged' && m.channel === 'email' ? 'Not sent (email not set up)' : label;
+    return `<div class="item" style="font-size:13.5px;align-items:flex-start">
+      <span style="min-width:0">${m.channel === 'sms' ? '💬 Text' : '✉️ Email'} · <b>${esc(MSG_PURPOSE[m.purpose] || m.purpose)}</b>
+        <div class="muted" style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis">to ${esc(m.recipient)}</div>
+        ${m.status === 'failed' && m.error ? `<div style="font-size:12px;color:var(--red, #c0392b)">${esc(m.error)}</div>` : ''}</span>
+      <span style="text-align:right;white-space:nowrap"><span class="chip ${cls}">${esc(shown)}</span><div class="faint" style="font-size:11.5px">${ago(m.created_at)}</div></span></div>`;
+  }
+
   function refreshBehind() {
     const name = (location.hash.replace(/^#\/?/, '') || 'dashboard').split(/[/?]/)[0];
     if (name === 'bookings') loadTable(); else if (name === 'dashboard') dashboard();
@@ -413,13 +431,28 @@
     if (!sid) { $('#view').innerHTML = '<div class="empty card">No stores assigned.</div>'; return; }
     const s = await api('/admin/stores/' + sid);
     const params = new URLSearchParams(location.hash.split('?')[1] || '');
-    if (params.get('google')) history.replaceState(null, '', '#/settings');
+    if (params.get('google') || params.get('created')) history.replaceState(null, '', '#/settings');
     const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
     const hours = Object.fromEntries(s.hours.map((h) => [h.weekday, h]));
     $('#view').innerHTML = `
       ${params.get('google') === 'connected' ? '<div class="notice ok" style="margin-bottom:16px">Google Calendar connected.</div>' : ''}
       ${params.get('google') === 'error' ? `<div class="notice error" style="margin-bottom:16px"><b>Google Calendar was not connected.</b> ${esc(params.get('msg') || 'Please try again.')}</div>` : ''}
+      ${params.get('created') ? `<div class="notice ok" style="margin-bottom:16px"><b>${esc(s.name)} was added.</b> Check its party hours, add packages, then tick "Store is taking online bookings" and save to show it to parents.</div>` : ''}
       ${!$('#storeSel').value && stores.length > 1 ? `<div class="notice" style="margin-bottom:16px">Showing <b>${esc(s.name)}</b>. Pick a store at the top right to edit another.</div>` : ''}
+      ${isCorp() ? `<div class="row between" style="margin-bottom:16px"><span class="muted" style="font-size:14px">Editing <b style="color:var(--text)">${esc(s.name)}</b>${s.is_active ? '' : ' <span class="chip amber">Hidden from parents</span>'}</span><button class="btn secondary sm" id="storeAdd">+ Add a store</button></div>
+        <form class="card stack-sm" id="newStore" hidden style="margin-bottom:16px">
+          <h2>Add a store</h2>
+          <p class="muted" style="font-size:13.5px">The store starts hidden from parents with Friday 3–8pm and weekend 10am–6pm party hours. Set it up, then switch it on.</p>
+          <div class="grid grid-2">
+            <div class="field"><label>Store name</label><input name="name" placeholder="Bricks & Minifigs Plano" required></div>
+            <div class="field"><label>Address</label><input name="address"></div>
+            <div class="field"><label>Phone</label><input name="phone" type="tel"></div>
+            <div class="field"><label>Store email (alerts)</label><input name="email" type="email"></div>
+            <div class="field"><label>Timezone</label><select name="timezone">${[['America/New_York', 'Eastern'], ['America/Chicago', 'Central'], ['America/Denver', 'Mountain'], ['America/Phoenix', 'Arizona'], ['America/Los_Angeles', 'Pacific'], ['America/Anchorage', 'Alaska'], ['Pacific/Honolulu', 'Hawaii']].map(([v, l]) => `<option value="${v}"${v === s.timezone ? ' selected' : ''}>${l} (${v})</option>`).join('')}</select></div>
+            <div class="field"><label>Parties at the same time</label><select name="max_concurrent"><option value="1">1 party</option><option value="2">2 parties side by side</option><option value="3">3 parties side by side</option></select></div>
+          </div>
+          <div class="row"><button class="btn" type="submit">Create store</button><button class="btn ghost" type="button" id="newStoreCancel">Cancel</button></div>
+        </form>` : ''}
       <div class="grid grid-2" style="align-items:start">
         <form class="card stack-sm" id="sf">
           <h2>Store &amp; capacity</h2>
@@ -428,14 +461,15 @@
           <div class="grid grid-2"><div class="field"><label>Phone</label><input name="phone" value="${esc(s.phone || '')}"></div><div class="field"><label>Store email (alerts)</label><input name="email" type="email" value="${esc(s.email || '')}"></div></div>
           <div class="field"><label>Parties at the same time</label><select name="max_concurrent">${[1, 2, 3].map((n) => `<option value="${n}"${s.max_concurrent === n ? ' selected' : ''}>${n} ${n === 1 ? 'party (one party space)' : 'parties side by side'}</option>`).join('')}</select><div class="hint">How many separate party spaces this store has.</div></div>
           <div class="grid grid-3">
-            <div class="field"><label>Party length (min)</label><input name="party_minutes" type="number" value="${s.party_minutes}"></div>
-            <div class="field"><label>Cleanup buffer (min)</label><input name="buffer_minutes" type="number" value="${s.buffer_minutes}"></div>
-            <div class="field"><label>Start every (min)</label><input name="slot_interval_min" type="number" value="${s.slot_interval_min}"></div>
-            <div class="field"><label>Min. notice (hours)</label><input name="min_notice_hours" type="number" value="${s.min_notice_hours}"></div>
-            <div class="field"><label>Book up to (days)</label><input name="max_advance_days" type="number" value="${s.max_advance_days}"></div>
-            <div class="field"><label>Online payment</label><select name="payment_mode"><option value="deposit"${s.payment_mode === 'deposit' ? ' selected' : ''}>Deposit</option><option value="full"${s.payment_mode === 'full' ? ' selected' : ''}>Full amount</option></select></div>
+            <div class="field"><label>Party length (min)</label><input name="party_minutes" type="number" value="${s.party_minutes}"><div class="hint">How long each party lasts.</div></div>
+            <div class="field"><label>Cleanup buffer (min)</label><input name="buffer_minutes" type="number" value="${s.buffer_minutes}"><div class="hint">Gap after a party to reset the room.</div></div>
+            <div class="field"><label>Start every (min)</label><input name="slot_interval_min" type="number" value="${s.slot_interval_min}"><div class="hint">Gap between start times parents can pick. 60 = 10:00, 11:00, 12:00…</div></div>
+            <div class="field"><label>Min. notice (hours)</label><input name="min_notice_hours" type="number" value="${s.min_notice_hours}"><div class="hint">How far ahead parents must book. 48 = no bookings for the next 2 days.</div></div>
+            <div class="field"><label>Book up to (days)</label><input name="max_advance_days" type="number" value="${s.max_advance_days}"><div class="hint">How far into the future parents can book.</div></div>
+            <div class="field"><label>Online payment</label><select name="payment_mode"><option value="deposit"${s.payment_mode === 'deposit' ? ' selected' : ''}>Deposit</option><option value="full"${s.payment_mode === 'full' ? ' selected' : ''}>Full amount</option></select><div class="hint">What parents pay when booking online. Deposit uses each package's deposit; the rest is paid later.</div></div>
           </div>
           <div class="field"><label>Timezone</label><input name="timezone" value="${esc(s.timezone)}"></div>
+          <label class="check"><input type="checkbox" name="one_party_per_day"${s.one_party_per_day ? ' checked' : ''}><span>One party per party space per day: once a date is booked it disappears from the booking page (it comes back if the party is cancelled)</span></label>
           <label class="check"><input type="checkbox" name="gcal_busy_blocks"${s.gcal_busy_blocks ? ' checked' : ''}><span>Block party times when the store's Google Calendar shows the store as busy</span></label>
           ${isCorp() ? `<label class="check"><input type="checkbox" name="is_active"${s.is_active ? ' checked' : ''}><span>Store is taking online bookings</span></label>` : ''}
           <button class="btn" type="submit">Save store settings</button>
@@ -466,11 +500,30 @@
         <div id="pkgs" class="stack-sm">${s.packages.map(pkgForm).join('')}</div>
       </section>`;
 
+    if ($('#storeAdd')) {
+      const ns = $('#newStore');
+      $('#storeAdd').onclick = () => { ns.hidden = false; ns.name.focus(); };
+      $('#newStoreCancel').onclick = () => { ns.hidden = true; };
+      ns.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = ns.querySelector('[type=submit]');
+        busy(btn, true, 'Creating…');
+        try {
+          const r = await api('/admin/stores', { method: 'POST', body: Object.fromEntries(new FormData(ns).entries()) });
+          try { localStorage.setItem('bam.store', String(r.id)); } catch (_) { /* ignore */ }
+          history.replaceState(null, '', `#/settings?store=${r.id}&created=1`);
+          toast('Store added');
+          await boot(); // reloads the store list so the new store appears in the picker
+        } catch (er) { toast(er.message, 'error'); busy(btn, false); }
+      });
+    }
+
     const sf = $('#sf');
     sf.addEventListener('submit', async (e) => {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(sf).entries());
       body.gcal_busy_blocks = sf.gcal_busy_blocks.checked;
+      body.one_party_per_day = sf.one_party_per_day.checked;
       if (sf.is_active) body.is_active = sf.is_active.checked;
       try { await api('/admin/stores/' + sid, { method: 'PUT', body }); toast('Store settings saved'); } catch (er) { toast(er.message, 'error'); }
     });
@@ -505,6 +558,15 @@
         toast('Package saved'); settings();
       } catch (er) { toast(er.message, 'error'); }
     });
+    $('#pkgs').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-pkgdel]'); if (!b) return;
+      const f = b.closest('form');
+      if (!b.dataset.pkgdel) { f.remove(); return; } // new package that was never saved
+      const name = f.name.value || 'this package';
+      if (!confirm(`Delete "${name}"? Parents will no longer see it. Parties already booked with it are not affected.`)) return;
+      try { await api(`/admin/stores/${sid}/packages/${b.dataset.pkgdel}`, { method: 'DELETE', body: {} }); toast('Package deleted'); settings(); }
+      catch (er) { toast(er.message, 'error'); }
+    });
   }
   function pkgForm(p) {
     const $d = (c) => (Number(c || 0) / 100).toFixed(2);
@@ -519,7 +581,8 @@
         <div class="field"><label>Max kids</label><input name="max_guests" type="number" value="${p.max_guests}"></div>
         <div class="field"><label>Sort order</label><input name="sort_order" type="number" value="${p.sort_order || 0}"></div>
       </div>
-      <div class="row between"><label class="check" style="padding:8px 12px"><input type="checkbox" name="is_active"${p.is_active ? ' checked' : ''}><span>Available to book</span></label><button class="btn sm" type="submit">Save package</button></div>
+      <div class="row between"><label class="check" style="padding:8px 12px"><input type="checkbox" name="is_active"${p.is_active ? ' checked' : ''}><span>Available to book</span></label>
+        <div class="row" style="gap:8px"><button class="btn danger sm" type="button" data-pkgdel="${p.id}">Delete</button><button class="btn sm" type="submit">Save package</button></div></div>
     </form>`;
   }
 

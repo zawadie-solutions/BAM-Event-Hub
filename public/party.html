@@ -27,6 +27,40 @@
       <p id="where" style="font-size:14px"></p>
     </div>
 
+    <section class="card stack-sm" id="addCard">
+      <h2>Invite guests</h2>
+      <p class="muted" style="font-size:14px;margin-top:-2px" id="shareIntro">Send this link to your guests (in your group chat, by text or by email). Each family opens it, enters their child's name and says yes or no, and they show up in your list below.</p>
+      <div id="shareWait" class="notice warn" hidden>Your RSVP link is ready to use once payment is confirmed.</div>
+      <div class="share-box">
+        <input id="shareUrl" type="text" readonly aria-label="Your party RSVP link">
+        <button type="button" class="btn" id="copyShare">Copy link</button>
+      </div>
+      <div class="row share-row">
+        <button type="button" class="btn secondary sm" id="nativeShare" hidden>Share…</button>
+        <a class="btn ghost sm" id="shareSms" href="#">💬 Text</a>
+        <a class="btn ghost sm" id="shareWa" href="#" target="_blank" rel="noopener">WhatsApp</a>
+        <a class="btn ghost sm" id="shareMail" href="#">✉️ Email</a>
+      </div>
+
+      <details class="quick-add" id="quickAdd">
+        <summary>Or send a personal invitation to one family</summary>
+        <form id="addForm" class="stack-sm" novalidate style="margin-top:12px">
+          <div class="quick-row">
+            <input type="text" name="childName" maxlength="100" placeholder="Child's first name" aria-label="Child's first name" autocomplete="off">
+            <input type="text" name="contact" placeholder="Parent's mobile or email" aria-label="Parent's mobile or email" autocomplete="off">
+            <button type="submit" class="btn" id="addSubmit">Send invite</button>
+          </div>
+          <div id="addError" class="notice error" hidden></div>
+          <button type="button" class="link-btn" id="pasteToggle">Have a list? Paste it instead</button>
+          <div id="pasteBox" class="stack-sm" hidden>
+            <label for="pasteText">One child per line, then the parent's mobile and/or email (you can copy straight from a spreadsheet or your notes).</label>
+            <textarea id="pasteText" rows="5" placeholder="Leo, (555) 010-2201&#10;Ava, ava.dad@example.com"></textarea>
+            <div class="row"><button type="button" class="btn secondary sm" id="pasteApply">Send these invitations</button><span class="hint" id="pasteHint"></span></div>
+          </div>
+        </form>
+      </details>
+    </section>
+
     <section class="card" id="rsvps">
       <div class="card-head">
         <h2>Who's coming</h2>
@@ -46,32 +80,11 @@
         <button class="btn" id="sendInvites" hidden>Send invitations</button>
         <button class="btn ghost" id="resend" hidden>Remind guests who haven't replied</button>
       </div>
-    </section>
-
-    <section class="card" id="addCard">
-      <h2>Invite guests</h2>
-      <p class="muted" style="font-size:14px;margin:4px 0 14px">Add each child and a parent's mobile number and/or email. Each family gets their own RSVP link by text and/or email.</p>
-      <form id="addForm" class="stack-sm" novalidate>
-        <div id="rows" class="stack-sm"></div>
-        <div class="row">
-          <button type="button" class="btn ghost sm" id="addRow">+ Add another guest</button>
-          <button type="button" class="btn ghost sm" id="pasteToggle">Paste a list instead</button>
+      <div class="alerts-row">
+        <span class="muted" style="font-size:13.5px">Tell me each time someone replies by</span>
+        <div class="seg" id="notify">
+          <button data-v="both">Text + email</button><button data-v="sms">Text</button><button data-v="email">Email</button><button data-v="none">Off</button>
         </div>
-        <div id="pasteBox" class="stack-sm" hidden>
-          <label for="pasteText">Paste your guest list: one child per line, then the parent's mobile and/or email, separated by commas or tabs (you can copy straight from a spreadsheet).</label>
-          <textarea id="pasteText" rows="6" placeholder="Leo, (555) 010-2201, leo.mom@example.com&#10;Ava, ava.dad@example.com&#10;Sam, 555-010-2203"></textarea>
-          <div class="row"><button type="button" class="btn secondary sm" id="pasteApply">Add these to the list</button><span class="hint" id="pasteHint"></span></div>
-        </div>
-        <div id="addError" class="notice error" hidden></div>
-        <button type="submit" class="btn lg block" id="addSubmit">Add guests &amp; send invitations</button>
-      </form>
-    </section>
-
-    <section class="card stack-sm">
-      <h2>RSVP alerts</h2>
-      <p class="muted" style="font-size:14px">We'll message you every time a guest responds.</p>
-      <div class="seg" id="notify">
-        <button data-v="both">Text + email</button><button data-v="sms">Text only</button><button data-v="email">Email only</button><button data-v="none">Off</button>
       </div>
     </section>
 

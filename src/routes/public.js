@@ -69,6 +69,7 @@ function partyView(b) {
     totalCents: b.total_cents, paidCents: b.paid_cents, dueNowCents: b.due_now_cents, paymentStatus: b.payment_status,
     rsvpDeadline: b.rsvp_deadline, notifyChannel: b.notify_channel, organizerName: b.organizer_name,
     holdExpiresAt: b.hold_expires_at,
+    shareLink: b.share_token ? `${config.baseUrl}/rsvp.html?p=${b.share_token}` : null,
   };
 }
 
@@ -165,6 +166,31 @@ r.get('/rsvp/:token', async (req, res) => {
 r.post('/rsvp/:token', writeLimiter, async (req, res) => {
   const g = await guestOr404(req.params.token);
   res.json(await rsvp.respond(g, req.body, { ip: req.ip, userAgent: req.get('user-agent') }));
+});
+
+// ---------------- Party RSVP link (one per party; the organizer shares it with anyone) ----------------
+async function sharedPartyOr404(t) {
+  const p = await rsvp.partyByShareToken(t);
+  if (!p) throw new u.HttpError(404, 'Party not found');
+  return p;
+}
+
+r.get('/join/:token', async (req, res) => {
+  const p = await sharedPartyOr404(req.params.token);
+  // Public party info only: never the guest list or anyone's contact details.
+  res.json({
+    party: {
+      birthdayChild: p.child_name, age: p.child_age, date: p.party_date, start: u.hhmm(p.start_time), end: u.hhmm(p.end_time),
+      storeName: p.store_name, storeAddress: p.store_address, storePhone: p.store_phone, hostName: p.organizer_name,
+      rsvpDeadline: p.rsvp_deadline, open: p.status === 'confirmed',
+    },
+    notices: NOTICES,
+  });
+});
+
+r.post('/join/:token', writeLimiter, async (req, res) => {
+  const p = await sharedPartyOr404(req.params.token);
+  res.status(201).json(await rsvp.joinViaLink(p, req.body, { ip: req.ip, userAgent: req.get('user-agent') }));
 });
 
 module.exports = r;

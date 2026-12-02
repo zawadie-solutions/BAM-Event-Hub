@@ -76,15 +76,15 @@ async function create(input, { staffUser = null } = {}) {
     const manageToken = u.token();
     const [ins] = await conn.query(
       `INSERT INTO bookings (reference, store_id, package_id, party_date, start_time, end_time, status, hold_expires_at,
-         child_name, child_age, expected_guests, notes, total_cents, due_now_cents, payment_status, manage_token,
+         child_name, child_age, expected_guests, notes, total_cents, due_now_cents, payment_status, manage_token, share_token,
          rsvp_deadline, source, created_by_user_id, confirmed_at)
        VALUES (?,?,?,?,?,?,?, ${isStaff ? 'NULL' : 'DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE)'},
-         ?,?,?,?,?,?,?,?,?,?,?, ${isStaff ? 'UTC_TIMESTAMP()' : 'NULL'})`,
+         ?,?,?,?,?,?,?,?,?,?,?,?, ${isStaff ? 'UTC_TIMESTAMP()' : 'NULL'})`,
       [ref, store.id, pkg.id, date, slot.start, slot.end, isStaff ? 'confirmed' : 'hold',
         ...(isStaff ? [] : [config.holdMinutes]),
         childName, childAge, expectedGuests, notes, price.total, price.dueNow,
         'unpaid',
-        manageToken, rsvpDeadline(store, date), isStaff ? 'staff' : 'online', staffUser ? staffUser.id : null]
+        manageToken, u.token(), rsvpDeadline(store, date), isStaff ? 'staff' : 'online', staffUser ? staffUser.id : null]
     );
     const bookingId = ins.insertId;
 
@@ -265,6 +265,19 @@ async function dueForReminder(days = 2) {
   return out;
 }
 
+// Parties that finished before today (store-local) in the last 7 days and have had no thank-you yet.
+async function dueForThankYou() {
+  const out = [];
+  for (const s of await storetime.storeDates()) {
+    const rows = await db.query(
+      `SELECT id FROM bookings WHERE store_id=? AND status IN ('confirmed','completed') AND thankyou_sent_at IS NULL
+         AND party_date < ? AND party_date >= ?`,
+      [s.id, s.today, u.addDays(s.today, -7)]);
+    out.push(...rows.map((r) => r.id));
+  }
+  return out;
+}
+
 async function byManageToken(tokenValue) {
   if (!tokenValue || String(tokenValue).length !== 43) return null;
   return db.one(
@@ -275,4 +288,4 @@ async function byManageToken(tokenValue) {
      WHERE b.manage_token=?`, [tokenValue]);
 }
 
-module.exports = { create, markPaid, recordInStorePayment, recomputePaid, cancel, reschedule, expireHolds, completePast, dueForReminder, priceFor, byManageToken };
+module.exports = { create, markPaid, recordInStorePayment, recomputePaid, cancel, reschedule, expireHolds, completePast, dueForReminder, dueForThankYou, priceFor, byManageToken };

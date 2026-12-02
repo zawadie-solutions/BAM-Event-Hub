@@ -139,7 +139,7 @@ r.get('/admin/stores/:id', async (req, res) => {
     ...safe, gcal_connected: !!gcal_refresh_token,
     hours: await db.query('SELECT weekday, TIME_FORMAT(open_time, "%H:%i") AS open_time, TIME_FORMAT(close_time, "%H:%i") AS close_time FROM store_hours WHERE store_id=? ORDER BY weekday', [id]),
     blackouts: await db.query('SELECT id, date, reason FROM store_blackouts WHERE store_id=? AND date >= CURDATE() ORDER BY date', [id]),
-    packages: await db.query('SELECT * FROM packages WHERE store_id=? ORDER BY sort_order, price_cents', [id]),
+    packages: await db.query('SELECT * FROM packages WHERE store_id=? AND deleted_at IS NULL ORDER BY sort_order, price_cents', [id]),
   });
 });
 
@@ -158,17 +158,34 @@ function storeFields(body) {
     max_advance_days: u.int(body.max_advance_days, { min: 1, max: 730, name: 'Booking window' }),
     payment_mode: body.payment_mode === 'full' ? 'full' : 'deposit',
     gcal_busy_blocks: body.gcal_busy_blocks ? 1 : 0,
+    one_party_per_day: body.one_party_per_day ? 1 : 0,
   };
 }
+
+// Defaults for a brand-new store; everything can be changed afterwards in Settings.
+const NEW_STORE_DEFAULTS = {
+  max_concurrent: 1, party_minutes: 120, buffer_minutes: 30, slot_interval_min: 60, min_notice_hours: 48,
+  max_advance_days: 120, payment_mode: 'deposit', gcal_busy_blocks: 1, one_party_per_day: 1,
+};
 function validTz(tz) { try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch (_) { return false; } }
 
+// Add a store. It starts hidden from parents (is_active=0) with weekend party hours, so it can be
+// set up (packages, hours, calendar) before it is switched on.
 r.post('/admin/stores', requireCorporate, async (req, res) => {
-  const f = storeFields(req.body);
+  const f = storeFields({ ...NEW_STORE_DEFAULTS, ...Object.fromEntries(Object.entries(req.body).filter(([, v]) => v !== '' && v != null)) });
   if (!validTz(f.timezone)) throw new u.HttpError(400, 'Unknown timezone');
-  const slug = (u.str(req.body.slug, { max: 80 }) || f.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const [ins] = await db.pool.query('INSERT INTO stores SET ?', [{ ...f, slug }]);
-  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'store.created', entity: 'store', entityId: ins.insertId });
-  res.status(201).json({ id: ins.insertId });
+  const base = (u.str(req.body.slug, { max: 80 }) || f.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70) || 'store';
+  let slug = base;
+  for (let i = 2; await db.one('SELECT id FROM stores WHERE slug=?', [slug]); i++) slug = `${base}-${i}`;
+  const id = await db.tx(async (conn) => {
+    const [ins] = await conn.query('INSERT INTO stores SET ?', [{ ...f, slug, is_active: 0 }]);
+    // Fri 3-8pm, Sat & Sun 10am-6pm
+    await conn.query('INSERT INTO store_hours (store_id, weekday, open_time, close_time) VALUES ?',
+      [[[ins.insertId, 5, '15:00', '20:00'], [ins.insertId, 6, '10:00', '18:00'], [ins.insertId, 0, '10:00', '18:00']]]);
+    await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'store.created', entity: 'store', entityId: ins.insertId }, conn);
+    return ins.insertId;
+  });
+  res.status(201).json({ id });
 });
 
 r.put('/admin/stores/:id', async (req, res) => {
@@ -236,6 +253,20 @@ r.put('/admin/stores/:id/packages/:pid', async (req, res) => {
   const id = u.int(req.params.id, { min: 1 });
   assertStore(req.user, id);
   await db.pool.query('UPDATE packages SET ? WHERE id=? AND store_id=?', [packageFields(req.body), u.int(req.params.pid, { min: 1 }), id]);
+  res.json({ ok: true });
+});
+// Delete a package. Packages that past or upcoming parties used are hidden instead of erased,
+// so those parties keep their package name in reports.
+r.delete('/admin/stores/:id/packages/:pid', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  const pid = u.int(req.params.pid, { min: 1 });
+  const pkg = await db.one('SELECT id, name FROM packages WHERE id=? AND store_id=? AND deleted_at IS NULL', [pid, id]);
+  if (!pkg) throw new u.HttpError(404, 'Package not found');
+  const [{ n }] = await db.query('SELECT COUNT(*) AS n FROM bookings WHERE package_id=?', [pid]);
+  if (Number(n)) await db.query('UPDATE packages SET is_active=0, deleted_at=UTC_TIMESTAMP() WHERE id=?', [pid]);
+  else await db.query('DELETE FROM packages WHERE id=?', [pid]);
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'package.deleted', entity: 'store', entityId: id, details: { packageId: pid, name: pkg.name, keptForHistory: !!Number(n) } });
   res.json({ ok: true });
 });
 
@@ -327,9 +358,10 @@ r.get('/admin/bookings/:id', async (req, res) => {
   res.json({
     booking: b, counts: await rsvp.counts(b.id), guests,
     payments: await db.query('SELECT provider, provider_ref, amount_cents, refunded_cents, status, created_at FROM payments WHERE booking_id=? ORDER BY id', [b.id]),
-    messages: await db.query('SELECT channel, purpose, recipient, status, error, created_at FROM messages WHERE booking_id=? ORDER BY id DESC LIMIT 100', [b.id]),
+    messages: await db.query('SELECT channel, purpose, recipient, subject, status, error, created_at, sent_at FROM messages WHERE booking_id=? ORDER BY id DESC LIMIT 100', [b.id]),
     history: await db.query('SELECT actor, action, details, created_at FROM audit_log WHERE entity=\'booking\' AND entity_id=? ORDER BY id DESC LIMIT 50', [String(b.id)]),
     partyLink: `${config.baseUrl}/party.html?b=${b0.manage_token}`,
+    shareLink: b0.share_token ? `${config.baseUrl}/rsvp.html?p=${b0.share_token}` : null,
   });
 });
 

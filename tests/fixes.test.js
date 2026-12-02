@@ -87,7 +87,12 @@ test('in-store payments: staff deposit, record balance, reject overpayment', asy
   assert.deepStrictEqual([b.paid_cents, b.payment_status], [30000, 'paid']);
 });
 
-test('online balance payment after deposit (mock provider)', async () => {
+test('online balance payment after deposit (mock provider)', async (t) => {
+  // Always use the mock provider here, even when .env has real Stripe test keys.
+  const config = require('../src/config');
+  const mode = config.payments.mode;
+  config.payments.mode = 'mock';
+  t.after(() => { config.payments.mode = mode; });
   const ids = await makeStore();
   const date = u.addDays(u.nowInTz(ids.tz).date, 8);
   const r = await bookings.create(base(ids, date));

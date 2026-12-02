@@ -8,6 +8,7 @@ jobs.register('notify.booking_confirmed', notify.bookingConfirmed);
 jobs.register('notify.invite', notify.invite);
 jobs.register('notify.rsvp_received', notify.rsvpReceived);
 jobs.register('notify.reminder', notify.reminder);
+jobs.register('notify.thank_you', notify.thankYou);
 jobs.register('notify.staff_alert', notify.staffAlert);
 jobs.register('gcal.upsert', ({ bookingId }) => gcal.upsertEvent(bookingId));
 jobs.register('gcal.delete', ({ bookingId }) => gcal.deleteEvent(bookingId));

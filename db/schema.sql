@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS stores (
   buffer_minutes     SMALLINT UNSIGNED NOT NULL DEFAULT 30, -- setup/cleanup between parties
   slot_interval_min  SMALLINT UNSIGNED NOT NULL DEFAULT 60, -- how often a party may start
   min_notice_hours   SMALLINT UNSIGNED NOT NULL DEFAULT 48,
+  one_party_per_day  TINYINT(1) NOT NULL DEFAULT 1,   -- each party space hosts one party per day
   max_advance_days   SMALLINT UNSIGNED NOT NULL DEFAULT 120,
   payment_mode       ENUM('full','deposit') NOT NULL DEFAULT 'deposit',
   gcal_calendar_id   VARCHAR(255) NULL,
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS packages (
   max_guests      SMALLINT UNSIGNED NOT NULL DEFAULT 30,
   is_active       TINYINT(1) NOT NULL DEFAULT 1,
   sort_order      SMALLINT NOT NULL DEFAULT 0,
+  deleted_at      DATETIME NULL,  -- set when a package that has bookings is deleted (kept for history)
   FOREIGN KEY (store_id) REFERENCES stores(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -162,9 +164,11 @@ CREATE TABLE IF NOT EXISTS bookings (
   paid_cents          INT UNSIGNED NOT NULL DEFAULT 0,
   payment_status      ENUM('unpaid','pending','deposit_paid','paid','failed','refunded','partially_refunded') NOT NULL DEFAULT 'unpaid',
   manage_token        CHAR(43) NOT NULL UNIQUE,  -- organizer's secret link (no login)
+  share_token         CHAR(43) NULL UNIQUE,      -- party RSVP link the organizer can share with any guest
   rsvp_deadline       DATE NULL,
   notify_channel      ENUM('email','sms','both','none') NOT NULL DEFAULT 'both', -- organizer's RSVP alerts
   reminder_sent_at    DATETIME NULL,
+  thankyou_sent_at    DATETIME NULL,
   attended_count      SMALLINT UNSIGNED NULL,
   gcal_event_id       VARCHAR(255) NULL,
   source              ENUM('online','staff') NOT NULL DEFAULT 'online',
@@ -223,6 +227,7 @@ CREATE TABLE IF NOT EXISTS guests (
   visited_at    DATETIME NULL,
   responded_at  DATETIME NULL,
   attended      TINYINT(1) NULL,
+  via_link      TINYINT(1) NOT NULL DEFAULT 0, -- added themselves through the party RSVP link
   created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_guests_booking (booking_id),
   FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE
@@ -234,7 +239,7 @@ CREATE TABLE IF NOT EXISTS messages (
   booking_id    BIGINT UNSIGNED NULL,
   guest_id      BIGINT UNSIGNED NULL,
   channel       ENUM('email','sms') NOT NULL,
-  purpose       VARCHAR(50) NOT NULL,      -- invite | rsvp_notice | confirmation | reminder
+  purpose       VARCHAR(50) NOT NULL,      -- confirmation | invite | rsvp_notice | reminder | thank_you | staff_alert
   recipient     VARCHAR(190) NOT NULL,
   subject       VARCHAR(255) NULL,
   body          TEXT NOT NULL,

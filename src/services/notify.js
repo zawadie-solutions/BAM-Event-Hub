@@ -14,6 +14,8 @@ async function bookingRow(bookingId) {
 }
 
 const partyLink = (b) => `${config.baseUrl}/party.html?b=${b.manage_token}`;
+// The one link the organizer can forward to any guest (group chat, text, email).
+const shareLink = (b) => `${config.baseUrl}/rsvp.html?p=${b.share_token}`;
 const when = (b) => `${u.prettyDate(b.party_date)} at ${u.prettyTime(b.start_time)}`;
 
 async function bookingConfirmed({ bookingId, channel }) {
@@ -25,18 +27,46 @@ async function bookingConfirmed({ bookingId, channel }) {
     `Where: ${b.store_name}${b.store_address ? ', ' + b.store_address : ''}`,
     `Package: ${b.package_name} · Booking ref ${b.reference}`,
     `Paid: ${u.money(b.paid_cents)} of ${u.money(b.total_cents)}`,
-    'Next step: add your guests and send invitations by text or email. You will get a message every time someone RSVPs.',
+    'Next step: invite your guests. Forward your party RSVP link below to the parents (group chat, text or email). Each family taps it, says yes or no, and you get a message every time someone RSVPs.',
+    `Party RSVP link to share: ${shareLink(b)}`,
   ];
   if (channel !== 'sms') await msg.sendEmail({
     to: b.organizer_email, bookingId: b.id, purpose: 'confirmation',
     subject: `Party confirmed: ${b.child_name} - ${u.prettyDate(b.party_date)}`,
-    text: lines.join('\n') + `\n\nManage your party: ${partyLink(b)}`,
+    text: lines.join('\n') + `\n\nSee who's coming and manage your party: ${partyLink(b)}`,
     html: msg.htmlEmail({ title: 'Your party is confirmed 🎉', lines, button: { label: 'Invite guests & track RSVPs', url: partyLink(b) } }),
   });
   if (b.organizer_phone && channel !== 'email') {
     await msg.sendSms({ to: b.organizer_phone, bookingId: b.id, purpose: 'confirmation',
-      text: `${config.brandName}: ${b.child_name}'s party is confirmed for ${when(b)}. Invite guests & track RSVPs: ${partyLink(b)}` });
+      text: `${config.brandName}: ${b.child_name}'s party is confirmed for ${when(b)}. Share this RSVP link with your guests: ${shareLink(b)} Track RSVPs: ${partyLink(b)}` });
   }
+}
+
+// Day after the party: thank the organizer and every family that said yes (and didn't miss it).
+async function thankYou({ bookingId }) {
+  const b = await bookingRow(bookingId);
+  if (!b || !['confirmed', 'completed'].includes(b.status)) return;
+  const bookAgain = `${config.baseUrl}/book.html?store=${b.store_id}`;
+  if (b.organizer_email) {
+    const lines = [
+      `Thank you for celebrating ${b.child_name}'s birthday with us at ${b.store_name}! We hope everyone had a great time.`,
+      'We would love to see you again. Come by any time to build, trade and shop, and book next year\'s party whenever you are ready.',
+    ];
+    await msg.sendEmail({ to: b.organizer_email, bookingId: b.id, purpose: 'thank_you',
+      subject: `Thank you for celebrating with us, ${b.organizer_name || ''}`.trim(),
+      text: `${lines.join('\n\n')}\n\nBook another party: ${bookAgain}`,
+      html: msg.htmlEmail({ title: 'Thank you for partying with us! 🎉', lines, button: { label: 'Book another party', url: bookAgain } }) });
+  } else if (b.organizer_phone) {
+    await msg.sendSms({ to: b.organizer_phone, bookingId: b.id, purpose: 'thank_you',
+      text: `${config.brandName}: Thank you for celebrating ${b.child_name}'s birthday at ${b.store_name}! Book your next party: ${bookAgain}` });
+  }
+  const guests = await db.query("SELECT * FROM guests WHERE booking_id=? AND status='accepted' AND (attended IS NULL OR attended=1)", [b.id]);
+  for (const g of guests) {
+    const text = `Thanks for coming to ${b.child_name}'s birthday party at ${b.store_name}! We hope ${g.child_name} had fun. Visit us any time, and we'd love to host ${g.child_name}'s next birthday too.`;
+    if (g.email) await msg.sendEmail({ to: g.email, bookingId: b.id, guestId: g.id, purpose: 'thank_you', subject: `Thanks for coming to ${b.child_name}'s party!`, text: `${text}\n\nPlan a party: ${bookAgain}`, html: msg.htmlEmail({ title: 'Thanks for coming! 🧱', lines: [text], button: { label: 'Plan a party', url: bookAgain } }) });
+    else if (g.phone) await msg.sendSms({ to: g.phone, bookingId: b.id, guestId: g.id, purpose: 'thank_you', text: `${config.brandName}: ${text} Reply STOP to opt out.` });
+  }
+  await db.query('UPDATE bookings SET thankyou_sent_at=UTC_TIMESTAMP() WHERE id=?', [b.id]);
 }
 
 async function invite({ guestId, channel }) {
@@ -117,4 +147,4 @@ async function staffAlert({ bookingId, message }) {
     text: `${message}\n\nBooking ${b.reference} · ${b.child_name} · ${when(b)}\nOrganizer: ${b.organizer_name} ${b.organizer_phone || ''} ${b.organizer_email || ''}\n${config.baseUrl}/admin/#/bookings/${b.id}` });
 }
 
-module.exports = { bookingConfirmed, invite, rsvpReceived, reminder, staffAlert };
+module.exports = { bookingConfirmed, invite, rsvpReceived, reminder, thankYou, staffAlert, shareLink };

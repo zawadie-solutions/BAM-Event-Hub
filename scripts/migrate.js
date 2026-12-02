@@ -14,6 +14,32 @@ const config = require('../src/config');
     const sql = fs.readFileSync(path.join(__dirname, '..', 'db', 'schema.sql'), 'utf8');
     await c.query(sql);
     console.log(`Schema applied to ${database}`);
+
+    // Columns added after the first release. CREATE TABLE IF NOT EXISTS does not touch existing
+    // tables, so add each missing column here. Safe to re-run.
+    const addColumns = [
+      ['stores', 'one_party_per_day', "TINYINT(1) NOT NULL DEFAULT 1 AFTER min_notice_hours"],
+      ['packages', 'deleted_at', 'DATETIME NULL AFTER sort_order'],
+      ['bookings', 'share_token', 'CHAR(43) NULL UNIQUE AFTER manage_token'],
+      ['bookings', 'thankyou_sent_at', 'DATETIME NULL AFTER reminder_sent_at'],
+      ['guests', 'via_link', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER attended'],
+    ];
+    for (const [table, column, def] of addColumns) {
+      const [[found]] = await c.query(
+        'SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME=?', [database, table, column]);
+      if (!Number(found.n)) {
+        await c.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${def}`);
+        console.log(`Added ${table}.${column}`);
+        // Parties that already happened don't get a surprise thank-you after this upgrade.
+        if (column === 'thankyou_sent_at') await c.query('UPDATE bookings SET thankyou_sent_at=UTC_TIMESTAMP() WHERE party_date < CURDATE()');
+      }
+    }
+    // Every party gets its own shareable RSVP link.
+    const [missing] = await c.query('SELECT id FROM bookings WHERE share_token IS NULL');
+    for (const row of missing) {
+      await c.query('UPDATE bookings SET share_token=? WHERE id=?', [require('crypto').randomBytes(32).toString('base64url'), row.id]);
+    }
+    if (missing.length) console.log(`Created party RSVP links for ${missing.length} existing bookings`);
   } finally {
     await c.end();
   }

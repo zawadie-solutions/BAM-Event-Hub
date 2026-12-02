@@ -58,6 +58,9 @@ function computeDay(store, date, data, { staff = false, now = u.nowInTz(store.ti
 
   const [open, close] = hours;
   const occupied = data.occupied[date] || [];
+  // One party per space per day: once every space has a party, the date is taken. Cancelled,
+  // expired and deleted parties are not counted, so the date opens again automatically.
+  if (store.one_party_per_day && occupied.length >= store.max_concurrent) return blocked('Fully booked');
   const busy = data.busy[date] || [];
   const minNoticeMin = staff ? 0 : store.min_notice_hours * 60;
   const daysAhead = Math.round((Date.parse(date) - Date.parse(now.date)) / 86400000);

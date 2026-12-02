@@ -23,7 +23,7 @@ async function counts(bookingId) {
 async function list(bookingId, { includeContact = true } = {}) {
   const rows = await db.query(
     `SELECT id, child_name, parent_name, ${includeContact ? 'email, phone,' : ''} status, kids_count, adults_count,
-            invited_at, visited_at, responded_at, attended
+            invited_at, visited_at, responded_at, attended, via_link
      FROM guests WHERE booking_id=? ORDER BY child_name`, [bookingId]);
   return rows;
 }
@@ -125,4 +125,47 @@ async function respond(guest, input, meta = {}) {
   return { response };
 }
 
-module.exports = { counts, list, addGuests, removeGuest, sendInvites, guestByToken, markVisited, respond };
+// ---------------- Party RSVP link (one link per party, shared by the organizer) ----------------
+async function partyByShareToken(t) {
+  if (!t || String(t).length !== 43) return null;
+  return db.one(
+    `SELECT b.id, b.package_id, b.child_name, b.child_age, b.party_date, b.start_time, b.end_time, b.status, b.rsvp_deadline,
+            s.name AS store_name, s.address AS store_address, s.phone AS store_phone, c.name AS organizer_name
+     FROM bookings b JOIN stores s ON s.id=b.store_id LEFT JOIN contacts c ON c.id=b.organizer_contact_id
+     WHERE b.share_token=?`, [t]);
+}
+
+/**
+ * A guest RSVPs through the party link: find their existing guest record (same child + same
+ * email/phone) or create one, then record the answer exactly like a personal invitation.
+ * Returns the guest's own invite token so they can come back and change their answer.
+ */
+async function joinViaLink(party, input, meta = {}) {
+  if (party.status !== 'confirmed') throw new u.HttpError(400, 'This party is not taking RSVPs right now');
+  const childName = u.str(input.childName, { required: true, name: "Your child's name", max: 100 });
+  const email = u.email(input.email, { name: 'Email' });
+  const phone = u.phone(input.phone, { name: 'Mobile phone' });
+  if (!email && !phone) throw new u.HttpError(400, 'Please give an email or mobile number');
+
+  let guest = await db.one(
+    `SELECT id, invite_token FROM guests WHERE booking_id=? AND LOWER(child_name)=LOWER(?)
+       AND ((? IS NOT NULL AND email=?) OR (? IS NOT NULL AND phone=?)) ORDER BY id LIMIT 1`,
+    [party.id, childName, email, email, phone, phone]);
+  if (!guest) {
+    const [{ cnt }] = await db.query('SELECT COUNT(*) AS cnt FROM guests WHERE booking_id=?', [party.id]);
+    const pkg = await db.one('SELECT max_guests FROM packages WHERE id=?', [party.package_id]);
+    if (Number(cnt) >= Math.max(pkg.max_guests * 2, 40)) throw new u.HttpError(400, 'This party\'s guest list is full. Please contact the host.');
+    const tokenValue = u.token();
+    const [ins] = await db.pool.query(
+      "INSERT INTO guests (booking_id, child_name, parent_name, email, phone, invite_token, status, invited_at, via_link) VALUES (?,?,?,?,?,?, 'invited', UTC_TIMESTAMP(), 1)",
+      [party.id, childName, u.str(input.parentName, { max: 150 }), email, phone, tokenValue]);
+    guest = { id: ins.insertId, invite_token: tokenValue };
+    await audit({ actor: 'guest', action: 'guests.joined_via_link', entity: 'booking', entityId: party.id, details: { guestId: guest.id } });
+  }
+  const full = await guestByToken(guest.invite_token);
+  await markVisited(full);
+  const r = await respond(full, input, meta);
+  return { ...r, token: guest.invite_token };
+}
+
+module.exports = { counts, list, addGuests, removeGuest, sendInvites, guestByToken, markVisited, respond, partyByShareToken, joinViaLink };

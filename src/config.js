@@ -48,6 +48,9 @@ const config = {
     pass: env.SMTP_PASS || '',
     from: env.MAIL_FROM || '',
     replyTo: env.MAIL_REPLY_TO || '',
+    // Testing only: deliver EVERY email to this one inbox instead of the real recipient.
+    // Ignored when NODE_ENV=production.
+    redirectTo: env.NODE_ENV === 'production' ? '' : (env.EMAIL_REDIRECT_TO || ''),
   },
 
   sms: {

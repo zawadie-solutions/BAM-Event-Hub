@@ -126,6 +126,41 @@ test('party RSVP link: guests add themselves, same family updates instead of dup
   assert.strictEqual(await rsvp.partyByShareToken(u.token()), null);
 });
 
+test('Stripe webhook: a payment that does not match the amount due does not confirm the party', async (t) => {
+  const config = require('../src/config');
+  const payments = require('../src/services/payments');
+  const saved = { ...config.payments };
+  // Signing is done locally; nothing is sent to Stripe.
+  Object.assign(config.payments, { stripeSecretKey: config.payments.stripeSecretKey || 'sk_test_dummy', stripeWebhookSecret: 'whsec_test_only' });
+  t.after(() => Object.assign(config.payments, saved));
+  const stripe = require('stripe')(config.payments.stripeSecretKey);
+  const ids = await makeStore(1);
+  const a = await bookings.create(input(ids, 6, '14:00'));
+  const session = 'cs_test_' + u.token().slice(0, 20);
+  await db.query("INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, status) VALUES (?, 'stripe', ?, 5000, 'pending')", [a.bookingId, session]);
+  const send = (amount, n) => {
+    const body = JSON.stringify({ id: `evt_test_${session}_${n}`, type: 'checkout.session.completed', data: { object: {
+      id: session, payment_status: 'paid', amount_total: amount, currency: config.payments.currency, payment_intent: 'pi_test_' + n, metadata: { booking_id: String(a.bookingId) } } } });
+    return payments.handleStripeWebhook(Buffer.from(body), stripe.webhooks.generateTestHeaderString({ payload: body, secret: 'whsec_test_only' }));
+  };
+  const low = await send(100, 1);
+  assert.strictEqual(low.ok, false);
+  assert.match(low.problem, /paid 100 but 5000/);
+  assert.notStrictEqual((await db.one('SELECT status FROM bookings WHERE id=?', [a.bookingId])).status, 'confirmed');
+  await send(5000, 2);
+  assert.strictEqual((await db.one('SELECT status FROM bookings WHERE id=?', [a.bookingId])).status, 'confirmed');
+  await db.query("DELETE FROM webhook_events WHERE event_id LIKE ?", [`evt_test_${session}%`]);
+});
+
+test('jobs: a permanent send error stops after one try instead of retrying', async () => {
+  const jobs = require('../src/services/jobs');
+  jobs.register('test.permanent', async () => { const e = new Error('bad address'); e.permanent = true; throw e; });
+  const id = await jobs.enqueue('test.permanent', {});
+  await jobs.processDue({ ids: [id] });
+  const j = await db.one('SELECT status, attempts FROM jobs WHERE id=?', [id]);
+  assert.deepStrictEqual([j.status, j.attempts], ['failed', 1]);
+});
+
 test.after(async () => {
   await new Promise((r) => setTimeout(r, 1500)); // let kicked jobs finish
   if (created.length) {

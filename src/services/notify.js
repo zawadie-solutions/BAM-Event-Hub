@@ -42,30 +42,48 @@ async function bookingConfirmed({ bookingId, channel }) {
   }
 }
 
+// Sends one message per person. One bad address doesn't stop the others, and when the job is
+// retried, people who already got this message are skipped (no duplicates). Throws (so the job
+// retries) only when a failure might succeed later; permanent failures are just recorded.
+async function sendToEach(bookingId, purpose, sends) {
+  const done = new Set((await db.query(
+    "SELECT recipient FROM messages WHERE booking_id=? AND purpose=? AND status IN ('sent','logged')", [bookingId, purpose]))
+    .map((r) => r.recipient));
+  let retry = null;
+  for (const { to, send } of sends) {
+    if (!to || done.has(to)) continue;
+    done.add(to);
+    try { await send(); } catch (err) { if (!err.permanent && !retry) retry = err; }
+  }
+  if (retry) throw retry;
+}
+
 // Day after the party: thank the organizer and every family that said yes (and didn't miss it).
 async function thankYou({ bookingId }) {
   const b = await bookingRow(bookingId);
   if (!b || !['confirmed', 'completed'].includes(b.status)) return;
   const bookAgain = `${config.baseUrl}/book.html?store=${b.store_id}`;
+  const sends = [];
   if (b.organizer_email) {
     const lines = [
       `Thank you for celebrating ${b.child_name}'s birthday with us at ${b.store_name}! We hope everyone had a great time.`,
       'We would love to see you again. Come by any time to build, trade and shop, and book next year\'s party whenever you are ready.',
     ];
-    await msg.sendEmail({ to: b.organizer_email, bookingId: b.id, purpose: 'thank_you',
+    sends.push({ to: b.organizer_email, send: () => msg.sendEmail({ to: b.organizer_email, bookingId: b.id, purpose: 'thank_you',
       subject: `Thank you for celebrating with us, ${b.organizer_name || ''}`.trim(),
       text: `${lines.join('\n\n')}\n\nBook another party: ${bookAgain}`,
-      html: msg.htmlEmail({ title: 'Thank you for partying with us! 🎉', lines, button: { label: 'Book another party', url: bookAgain } }) });
+      html: msg.htmlEmail({ title: 'Thank you for partying with us! 🎉', lines, button: { label: 'Book another party', url: bookAgain } }) }) });
   } else if (b.organizer_phone) {
-    await msg.sendSms({ to: b.organizer_phone, bookingId: b.id, purpose: 'thank_you',
-      text: `${config.brandName}: Thank you for celebrating ${b.child_name}'s birthday at ${b.store_name}! Book your next party: ${bookAgain}` });
+    sends.push({ to: b.organizer_phone, send: () => msg.sendSms({ to: b.organizer_phone, bookingId: b.id, purpose: 'thank_you',
+      text: `${config.brandName}: Thank you for celebrating ${b.child_name}'s birthday at ${b.store_name}! Book your next party: ${bookAgain}` }) });
   }
   const guests = await db.query("SELECT * FROM guests WHERE booking_id=? AND status='accepted' AND (attended IS NULL OR attended=1)", [b.id]);
   for (const g of guests) {
     const text = `Thanks for coming to ${b.child_name}'s birthday party at ${b.store_name}! We hope ${g.child_name} had fun. Visit us any time, and we'd love to host ${g.child_name}'s next birthday too.`;
-    if (g.email) await msg.sendEmail({ to: g.email, bookingId: b.id, guestId: g.id, purpose: 'thank_you', subject: `Thanks for coming to ${b.child_name}'s party!`, text: `${text}\n\nPlan a party: ${bookAgain}`, html: msg.htmlEmail({ title: 'Thanks for coming! 🧱', lines: [text], button: { label: 'Plan a party', url: bookAgain } }) });
-    else if (g.phone) await msg.sendSms({ to: g.phone, bookingId: b.id, guestId: g.id, purpose: 'thank_you', text: `${config.brandName}: ${text} Reply STOP to opt out.` });
+    if (g.email) sends.push({ to: g.email, send: () => msg.sendEmail({ to: g.email, bookingId: b.id, guestId: g.id, purpose: 'thank_you', subject: `Thanks for coming to ${b.child_name}'s party!`, text: `${text}\n\nPlan a party: ${bookAgain}`, html: msg.htmlEmail({ title: 'Thanks for coming! 🧱', lines: [text], button: { label: 'Plan a party', url: bookAgain } }) }) });
+    else if (g.phone) sends.push({ to: g.phone, send: () => msg.sendSms({ to: g.phone, bookingId: b.id, guestId: g.id, purpose: 'thank_you', text: `${config.brandName}: ${text} Reply STOP to opt out.` }) });
   }
+  await sendToEach(b.id, 'thank_you', sends);
   await db.query('UPDATE bookings SET thankyou_sent_at=UTC_TIMESTAMP() WHERE id=?', [b.id]);
 }
 
@@ -125,16 +143,18 @@ async function reminder({ bookingId }) {
   if (!b || b.status !== 'confirmed') return;
   const c = await rsvp.counts(b.id);
   const guests = await db.query("SELECT * FROM guests WHERE booking_id=? AND status='accepted'", [b.id]);
+  const sends = [];
   for (const g of guests) {
     const text = `Reminder: ${b.child_name}'s party is ${when(b)} at ${b.store_name}${b.store_address ? ', ' + b.store_address : ''}. See you there!`;
-    if (g.email) await msg.sendEmail({ to: g.email, bookingId: b.id, guestId: g.id, purpose: 'reminder', subject: `Reminder: ${b.child_name}'s party`, text, html: msg.htmlEmail({ title: 'Party reminder 🎉', lines: [text] }) });
-    else if (g.phone) await msg.sendSms({ to: g.phone, bookingId: b.id, guestId: g.id, purpose: 'reminder', text: `${text} Reply STOP to opt out.` });
+    if (g.email) sends.push({ to: g.email, send: () => msg.sendEmail({ to: g.email, bookingId: b.id, guestId: g.id, purpose: 'reminder', subject: `Reminder: ${b.child_name}'s party`, text, html: msg.htmlEmail({ title: 'Party reminder 🎉', lines: [text] }) }) });
+    else if (g.phone) sends.push({ to: g.phone, send: () => msg.sendSms({ to: g.phone, bookingId: b.id, guestId: g.id, purpose: 'reminder', text: `${text} Reply STOP to opt out.` }) });
   }
   if (b.organizer_email) {
-    await msg.sendEmail({ to: b.organizer_email, bookingId: b.id, purpose: 'reminder', subject: `Your party is coming up: ${u.prettyDate(b.party_date)}`,
+    sends.push({ to: b.organizer_email, send: () => msg.sendEmail({ to: b.organizer_email, bookingId: b.id, purpose: 'reminder', subject: `Your party is coming up: ${u.prettyDate(b.party_date)}`,
       text: `${b.child_name}'s party is ${when(b)}. ${c.accepted} guests confirmed, ${c.pending} still waiting.\n${partyLink(b)}`,
-      html: msg.htmlEmail({ title: 'Your party is coming up!', lines: [`${when(b)} at ${b.store_name}`, `${c.accepted} guests confirmed, ${c.pending} still waiting.`], button: { label: 'View RSVPs', url: partyLink(b) } }) });
+      html: msg.htmlEmail({ title: 'Your party is coming up!', lines: [`${when(b)} at ${b.store_name}`, `${c.accepted} guests confirmed, ${c.pending} still waiting.`], button: { label: 'View RSVPs', url: partyLink(b) } }) }) });
   }
+  await sendToEach(b.id, 'reminder', sends);
   await db.query('UPDATE bookings SET reminder_sent_at=UTC_TIMESTAMP() WHERE id=?', [b.id]);
 }
 

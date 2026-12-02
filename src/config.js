@@ -58,6 +58,9 @@ const config = {
     twilioToken: env.TWILIO_AUTH_TOKEN || '',
     twilioFrom: env.TWILIO_FROM || '',              // phone number, or
     twilioMessagingService: env.TWILIO_MESSAGING_SERVICE_SID || '',
+    // Testing only: deliver EVERY text to this one mobile number (e.g. the number verified on a
+    // Twilio trial account). Ignored when NODE_ENV=production.
+    redirectTo: env.NODE_ENV === 'production' ? '' : (env.SMS_REDIRECT_TO || ''),
   },
 
   google: {

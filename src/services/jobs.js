@@ -35,7 +35,7 @@ async function runOne(job) {
     return true;
   } catch (err) {
     const attempts = job.attempts + 1;
-    const failed = attempts >= MAX_ATTEMPTS;
+    const failed = err.permanent || attempts >= MAX_ATTEMPTS;
     const backoff = Math.min(3600, 30 * 2 ** attempts); // 60s, 120s, ... capped at 1h
     await db.query(
       `UPDATE jobs SET status=?, last_error=?, run_after=DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? SECOND), locked_at=NULL

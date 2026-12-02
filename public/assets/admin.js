@@ -635,7 +635,13 @@
           <div class="item"><span>Payments</span><span class="chip ${s.payments === 'stripe' ? 'green' : 'amber'}">${s.payments === 'stripe' ? 'Stripe' : 'Test mode (mock)'}</span></div>
           ${ok(s.email, 'Email (' + (s.emailProvider === 'resend' ? 'Resend' : 'SMTP') + ')')}${ok(s.sms, 'SMS (Twilio)')}${ok(s.google, 'Google Calendar app')}
           <div class="item"><span>OneShop</span><span class="chip ${s.oneshop === 'live' ? 'green' : 'amber'}">${s.oneshop}</span></div>
-        </div></section>
+        </div>
+          <form id="testEmail" class="stack-sm" style="margin-top:14px">
+            <label class="field"><span>Send a test email to</span><input type="email" id="testTo" required value="${esc(me.email)}"></label>
+            <div class="row"><button class="btn secondary sm" id="testBtn">Send test email</button></div>
+            <div id="testMsg" class="notice" hidden></div>
+          </form>
+        </section>
         <section class="card"><h2 style="margin-bottom:8px">OneShop contact sync</h2><div class="list">
           ${s.oneshopContacts.map((r) => `<div class="item"><span>${chip(r.oneshop_status)}</span><b>${r.n}</b></div>`).join('') || '<p class="muted">No contacts yet.</p>'}
         </div></section>
@@ -654,6 +660,20 @@
           ${!s.failedJobs.length && !s.webhookErrors.length ? '<p class="muted">Nothing failing. 🎉</p>' : ''}
         </div>
       </section>`;
+    $('#testEmail').onsubmit = async (e) => {
+      e.preventDefault();
+      const out = $('#testMsg');
+      busy($('#testBtn'), true, 'Sending…');
+      try {
+        const r = await api('/admin/integrations/test-email', { method: 'POST', body: { to: $('#testTo').value } });
+        out.className = 'notice ok';
+        out.textContent = r.status === 'logged'
+          ? 'Email is not set up, so the message was only written to the server log.'
+          : `Sent to ${r.deliveredTo}${r.deliveredTo !== $('#testTo').value ? ' (test redirect is on)' : ''}. Check that inbox, including spam.`;
+      } catch (er) { out.className = 'notice error'; out.textContent = er.message; }
+      out.hidden = false;
+      busy($('#testBtn'), false);
+    };
     $('#retry').onclick = async () => { const r = await api('/admin/integrations/retry-failed', { method: 'POST', body: {} }); toast(`Retrying ${r.jobs} jobs and ${r.contacts} contacts`); system(); };
   }
 

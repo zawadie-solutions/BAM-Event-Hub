@@ -4,6 +4,7 @@ const config = require('../config');
 const db = require('../db');
 const bookings = require('./bookings');
 const { audit } = require('./audit');
+const jobs = require('./jobs');
 
 let stripe = null;
 function client() {
@@ -75,6 +76,21 @@ async function handleStripeWebhook(rawBody, signature) {
     const obj = event.data.object;
     if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
       if (obj.payment_status === 'paid') {
+        // Only confirm for a checkout this app created, paid in full in the right currency.
+        const bookingId = Number(obj.metadata?.booking_id) || 0;
+        const expected = await db.one("SELECT amount_cents FROM payments WHERE provider='stripe' AND provider_ref=? AND booking_id=?", [obj.id, bookingId]);
+        const problem = !expected ? 'unknown checkout session'
+          : obj.amount_total < expected.amount_cents ? `paid ${obj.amount_total} but ${expected.amount_cents} was due`
+            : String(obj.currency).toLowerCase() !== config.payments.currency ? `wrong currency ${obj.currency}` : null;
+        if (problem) {
+          await db.query('UPDATE webhook_events SET processed_at=UTC_TIMESTAMP(), error=? WHERE provider=? AND event_id=?', [`Not confirmed: ${problem}`, 'stripe', event.id]);
+          await audit({ actor: 'webhook', action: 'payment.rejected', entity: 'booking', entityId: bookingId || null, details: { session: obj.id, problem } });
+          if (expected) {
+            const id = await jobs.enqueue('notify.staff_alert', { bookingId, message: `A Stripe payment did not match this booking (${problem}), so the party was NOT confirmed. Check the payment in Stripe.` });
+            jobs.kick(id);
+          }
+          return { ok: false, problem };
+        }
         await bookings.markPaid({
           bookingId: Number(obj.metadata.booking_id), provider: 'stripe', providerRef: obj.id,
           providerPaymentId: obj.payment_intent, amountCents: obj.amount_total,

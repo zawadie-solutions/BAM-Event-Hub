@@ -41,8 +41,16 @@ async function sendViaResend({ to, subject, text, html, messageId }) {
     signal: AbortSignal.timeout(15000),
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.message || `Resend HTTP ${res.status}`);
+  // 400/422 = this email itself is invalid (e.g. bad address): retrying can never succeed.
+  // 401/403 (setup problems), 429 and 5xx are retried, so they go out once the problem is fixed.
+  if (!res.ok) throw permanentIf(new Error(body.message || `Resend HTTP ${res.status}`), res.status === 400 || res.status === 422);
   return body.id;
+}
+
+// Marks an error that retrying cannot fix, so the job queue stops instead of trying 6 times.
+function permanentIf(err, yes) {
+  if (yes) err.permanent = true;
+  return err;
 }
 
 function smsConfigured() {
@@ -100,6 +108,12 @@ async function sendEmail({ to, subject, text, html, bookingId, guestId, purpose,
 
 async function sendSms({ to, text, bookingId, guestId, purpose }) {
   const id = await record({ channel: 'sms', to, text, bookingId, guestId, purpose });
+  // Test mode (SMS_REDIRECT_TO): send to the tester's phone and say who it was really for.
+  const redirect = config.sms.redirectTo.replace(/[^\d+]/g, '');
+  if (redirect && redirect !== String(to).replace(/[^\d+]/g, '')) {
+    text = `[Test for ${to}] ${text}`;
+    to = config.sms.redirectTo;
+  }
   if (!smsConfigured()) {
     console.log(`[sms:logged] to=${to}\n${text}\n`);
     await finish(id, 'logged');
@@ -120,7 +134,8 @@ async function sendSms({ to, text, bookingId, guestId, purpose }) {
       signal: AbortSignal.timeout(15000),
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.message || `Twilio HTTP ${res.status}`);
+    // 400 = this text can't be delivered (invalid or landline number, recipient replied STOP, ...).
+    if (!res.ok) throw permanentIf(new Error(body.message || `Twilio HTTP ${res.status}`), res.status === 400);
     await finish(id, 'sent', body.sid);
     return { id, status: 'sent' };
   } catch (err) {

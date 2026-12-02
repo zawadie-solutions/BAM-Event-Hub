@@ -515,6 +515,23 @@ r.post('/admin/integrations/retry-failed', requireCorporate, async (req, res) =>
   res.json({ jobs: r1.affectedRows, contacts: r2.affectedRows });
 });
 
+// Sends one test email right now (not via the job queue) so the result shows immediately.
+r.post('/admin/integrations/test-email', requireCorporate, async (req, res) => {
+  const msg = require('../services/messaging');
+  const to = u.email(req.body.to, { required: true });
+  const lines = [
+    `This is a test email from ${config.brandName}, sent by ${req.user.name}.`,
+    'If you can read this, booking confirmations, invitations, reminders and thank-you emails can reach this inbox.',
+  ];
+  try {
+    const out = await msg.sendEmail({ to, purpose: 'test', subject: `Test email from ${config.brandName}`,
+      text: lines.join('\n\n'), html: msg.htmlEmail({ title: 'Email is working ✅', lines }) });
+    res.json({ status: out.status, deliveredTo: config.email.redirectTo || to });
+  } catch (err) {
+    throw new u.HttpError(502, `The email could not be sent: ${err.message}`);
+  }
+});
+
 // ------------------------------------------------------------------ users (corporate)
 r.get('/admin/users', requireCorporate, async (_req, res) => {
   const users = await db.query('SELECT id, email, name, role, is_active, last_login_at FROM users ORDER BY name');

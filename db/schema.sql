@@ -239,7 +239,7 @@ CREATE TABLE IF NOT EXISTS messages (
   booking_id    BIGINT UNSIGNED NULL,
   guest_id      BIGINT UNSIGNED NULL,
   channel       ENUM('email','sms') NOT NULL,
-  purpose       VARCHAR(50) NOT NULL,      -- confirmation | invite | rsvp_notice | reminder | thank_you | staff_alert | test
+  purpose       VARCHAR(50) NOT NULL,      -- confirmation | invite | rsvp_notice | reminder | thank_you | party_moved | party_cancelled | staff_alert | test
   recipient     VARCHAR(190) NOT NULL,
   subject       VARCHAR(255) NULL,
   body          TEXT NOT NULL,

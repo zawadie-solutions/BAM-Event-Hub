@@ -23,4 +23,13 @@ function dateExpr(column, stores, { offsetDays = 0, mode = 'day' } = {}) {
   return { sql, params };
 }
 
-module.exports = { storeDates, dateExpr };
+// Automatic reminders and thank-yous only go out 9am-8pm store time.
+const CONTACT_FROM = 9 * 60, CONTACT_TO = 20 * 60;
+// 0 = we may contact families now; otherwise minutes until 9am store time.
+function minutesUntilContact(timezone) {
+  const { minutes: m } = u.nowInTz(timezone);
+  if (m >= CONTACT_FROM && m < CONTACT_TO) return 0;
+  return m < CONTACT_FROM ? CONTACT_FROM - m : 1440 - m + CONTACT_FROM;
+}
+
+module.exports = { storeDates, dateExpr, minutesUntilContact };

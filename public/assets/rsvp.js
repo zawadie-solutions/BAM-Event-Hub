@@ -48,6 +48,8 @@
   $('#parentName').value = guest.parentName || '';
   $('#phone').value = guest.phone || '';
   $('#email').value = guest.email || '';
+  $('#rewards').checked = !!guest.rewardsOptIn;
+  $('#marketing').checked = !!guest.marketingOptIn;
   if (guest.kidsCount) $('#kids').value = String(Math.min(4, guest.kidsCount));
   if (guest.status === 'accepted' || guest.status === 'declined') $('#adults').value = String(Math.min(3, guest.adultsCount));
 
@@ -68,6 +70,7 @@
     if (!response) { err.textContent = 'Please choose Yes or No.'; err.hidden = false; return; }
     if (viaLink && !t && !val('childName')) { err.textContent = "Please add your child's first name."; err.hidden = false; $('#childName').focus(); return; }
     if (!val('parentName')) { err.textContent = 'Please add your name.'; err.hidden = false; $('#parentName').focus(); return; }
+    if (response === 'accepted' && !(val('phone') && val('email'))) { err.textContent = 'Please add both your mobile number and email.'; err.hidden = false; $(val('phone') ? '#email' : '#phone').focus(); return; }
     if (!val('phone') && !val('email')) { err.textContent = 'Please add a mobile number or email.'; err.hidden = false; return; }
     busy($('#submit'), true, 'Sending…');
     const body = {

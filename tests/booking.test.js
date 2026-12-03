@@ -116,7 +116,7 @@ test('party RSVP link: guests add themselves, same family updates instead of dup
   const { share_token: share } = await db.one('SELECT share_token FROM bookings WHERE id=?', [a.bookingId]);
   assert.strictEqual(String(share).length, 43);
   const party = await rsvp.partyByShareToken(share);
-  const r1 = await rsvp.joinViaLink(party, { childName: 'Mia', parentName: 'Sam Lee', email: 'sam.lee@example.com', response: 'accepted', kidsCount: 2, adultsCount: 1 });
+  const r1 = await rsvp.joinViaLink(party, { childName: 'Mia', parentName: 'Sam Lee', email: 'sam.lee@example.com', phone: '5550104444', response: 'accepted', kidsCount: 2, adultsCount: 1 });
   assert.strictEqual(r1.response, 'accepted');
   const r2 = await rsvp.joinViaLink(party, { childName: 'mia', parentName: 'Sam Lee', email: 'sam.lee@example.com', response: 'declined' });
   assert.strictEqual(r2.token, r1.token);

@@ -260,7 +260,7 @@
         </div>
         <div class="card stack-sm">
           <h3>Messages sent</h3>
-          <p class="hint" style="margin-top:-4px">Every email and text the system sent for this party, newest first. Sent automatically: booking confirmation, guest invitations, an alert to the parent on every RSVP, a reminder 2 days before, and a thank-you the day after.</p>
+          <p class="hint" style="margin-top:-4px">Every email and text the system sent for this party, newest first. Sent automatically: booking confirmation, guest invitations, an alert to the parent on every RSVP, a reminder 2 days before, a thank-you the day after (both 9am–8pm store time), and a notice to everyone if the party is moved or cancelled.</p>
           ${d.messages.length ? `<div class="list">${d.messages.slice(0, 25).map(messageRow).join('')}</div>` : '<p class="muted">None yet.</p>'}
         </div>
         <div class="card stack-sm">
@@ -275,19 +275,19 @@
       await api(`/admin/guests/${s.dataset.att}/attendance`, { method: 'PATCH', body: { attended: s.value === '' ? null : s.value === '1' } }); toast('Attendance saved');
     }));
     $('#saveB').onclick = async (e) => {
-      busy(e.currentTarget, true);
+      const btn = e.currentTarget; busy(btn, true);
       try {
         const body = { staff_notes: $('#sn').value, attended_count: $('#att').value === '' ? null : Number($('#att').value) };
         await api('/admin/bookings/' + b.id, { method: 'PATCH', body }); toast('Saved');
       } catch (er) { toast(er.message, 'error'); }
-      busy(e.currentTarget, false);
+      busy(btn, false);
     };
     if ($('#ipBtn')) $('#ipBtn').onclick = async (e) => {
       const cents = Math.round(Number($('#ipAmt').value) * 100);
       if (!(cents > 0)) return toast('Enter an amount', 'error');
-      busy(e.currentTarget, true);
+      const btn = e.currentTarget; busy(btn, true);
       try { await api(`/admin/bookings/${b.id}/payments`, { method: 'POST', body: { amount_cents: cents } }); toast(`Recorded ${money(cents)}`); openBooking(b.id); refreshBehind(); }
-      catch (er) { toast(er.message, 'error'); busy(e.currentTarget, false); }
+      catch (er) { toast(er.message, 'error'); busy(btn, false); }
     };
     if (active) {
       const loadTimes = async () => {
@@ -297,19 +297,21 @@
       $('#rsDate').onchange = loadTimes; loadTimes();
       $('#rsBtn').onclick = async (e) => {
         if (!$('#rsTime').value) return;
-        busy(e.currentTarget, true);
+        if ($('#rsDate').value === b.party_date && $('#rsTime').value === b.start_time) return toast('That is already the party\'s date and time', 'error');
+        if (b.status === 'confirmed' && !confirm(`Move ${b.child_name}'s party to ${fmtDate($('#rsDate').value)} at ${fmtTime($('#rsTime').value)}?\n\nThe parent and invited guests will be told.`)) return;
+        const btn = e.currentTarget; busy(btn, true);
         try { await api(`/admin/bookings/${b.id}/reschedule`, { method: 'POST', body: { date: $('#rsDate').value, start: $('#rsTime').value } }); toast('Party moved'); openBooking(b.id); refreshBehind(); }
-        catch (er) { toast(er.message, 'error'); busy(e.currentTarget, false); }
+        catch (er) { toast(er.message, 'error'); busy(btn, false); }
       };
       $('#cancelB').onclick = async () => {
-        const reason = prompt(`Cancel ${b.child_name}'s party? This frees the slot and removes it from Google Calendar.\n\nReason (optional):`);
+        const reason = prompt(`Cancel ${b.child_name}'s party? This frees the slot, removes it from Google Calendar, and tells the parent and invited guests.\n\nReason (optional):`);
         if (reason === null) return;
         try { await api(`/admin/bookings/${b.id}/cancel`, { method: 'POST', body: { reason } }); toast('Party cancelled'); openBooking(b.id); refreshBehind(); }
         catch (er) { toast(er.message, 'error'); }
       };
     }
   }
-  const MSG_PURPOSE = { confirmation: 'Booking confirmation', invite: 'Invitation', rsvp_notice: 'RSVP alert to parent', reminder: 'Party reminder', thank_you: 'Thank-you', staff_alert: 'Alert to store', password_reset: 'Password reset' };
+  const MSG_PURPOSE = { confirmation: 'Booking confirmation', invite: 'Invitation', rsvp_notice: 'RSVP alert to parent', reminder: 'Party reminder', thank_you: 'Thank-you', party_moved: 'New date notice', party_cancelled: 'Cancellation notice', staff_alert: 'Alert to store', password_reset: 'Password reset' };
   const MSG_STATUS = {
     sent: ['green', 'Sent'], delivered: ['green', 'Delivered'], failed: ['red', 'Failed'], queued: ['amber', 'Sending'],
     logged: ['plain', 'Not sent (texting not set up)'],
@@ -407,7 +409,7 @@
           <div class="bars">${s.byMonth.map((m) => `<div class="b"><span class="val">${m.parties}</span><div class="bar" style="height:${(85 * m.parties) / maxM}%"></div><span class="lbl">${new Date(m.month + '-15T00:00:00Z').toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })}</span></div>`).join('') || '<div class="empty" style="width:100%">No data</div>'}</div></section>
       </div>
       <section class="card flush" style="margin-top:16px">
-        <div class="card-head"><div><h2>OneShop revenue attribution</h2><p class="muted" style="font-size:13px">In-store purchases by party families who were matched in OneShop, after the party date. Reported separately from party fees. ${a.lastImport ? 'Last import ' + ago(a.lastImport) + '.' : ''}</p></div></div>
+        <div class="card-head"><div><h2>OneShop revenue attribution</h2><p class="muted" style="font-size:13px">In-store purchases by party families who were matched in OneShop, after the party date. Reported separately from party fees. A family at two parties shows beside both, but the totals count each purchase once. ${a.lastImport ? 'Last import ' + ago(a.lastImport) + '.' : ''}</p></div></div>
         <div style="padding:12px 20px 0">${modeNote}</div>
         <div class="grid grid-4" style="padding:16px 20px">
           ${kpi('Party day', money0(a.totals.party_day), 'Spent on the day', '🎉', 'var(--pink-50)')}
@@ -539,7 +541,7 @@
     $$('[data-bo]').forEach((b) => b.addEventListener('click', async () => { await api(`/admin/stores/${sid}/blackouts/${b.dataset.bo}`, { method: 'DELETE', body: {} }); settings(); }));
     if ($('#gConn')) $('#gConn').onclick = async () => { try { const r = await api(`/admin/stores/${sid}/google/connect`, { method: 'POST', body: {} }); location.href = r.url; } catch (er) { toast(er.message, 'error'); } };
     if ($('#gDisc')) $('#gDisc').onclick = async () => { if (!confirm('Disconnect Google Calendar for this store?')) return; await api(`/admin/stores/${sid}/google/disconnect`, { method: 'POST', body: {} }); settings(); };
-    if ($('#gSync')) $('#gSync').onclick = async (e) => { busy(e.currentTarget, true); try { const r = await api(`/admin/stores/${sid}/google/sync`, { method: 'POST', body: {} }); toast(`Synced ${r.busyBlocks} busy blocks`); } catch (er) { toast(er.message, 'error'); } busy(e.currentTarget, false); };
+    if ($('#gSync')) $('#gSync').onclick = async (e) => { const btn = e.currentTarget; busy(btn, true); try { const r = await api(`/admin/stores/${sid}/google/sync`, { method: 'POST', body: {} }); toast(`Synced ${r.busyBlocks} busy blocks`); } catch (er) { toast(er.message, 'error'); } busy(btn, false); };
     if ($('#calSel')) {
       api(`/admin/stores/${sid}/google/calendars`).then((cals) => {
         $('#calSel').innerHTML = cals.map((c) => `<option value="${esc(c.id)}"${c.id === s.gcal_calendar_id || (c.primary && s.gcal_calendar_id === 'primary') ? ' selected' : ''}>${esc(c.name)}${c.primary ? ' (primary)' : ''}</option>`).join('');

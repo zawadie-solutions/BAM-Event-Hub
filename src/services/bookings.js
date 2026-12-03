@@ -211,7 +211,13 @@ async function cancel(bookingId, { user, reason }) {
     if (b.status === 'cancelled') return [];
     await conn.query("UPDATE bookings SET status='cancelled', cancelled_at=UTC_TIMESTAMP() WHERE id=?", [bookingId]);
     await audit({ userId: user?.id, actor: user ? `user:${user.id}` : 'system', action: 'booking.cancelled', entity: 'booking', entityId: bookingId, details: { reason } }, conn);
-    return [await jobs.enqueue('gcal.delete', { bookingId }, conn)];
+    const ids = [await jobs.enqueue('gcal.delete', { bookingId }, conn)];
+    // Tell the family and their guests (not for unpaid holds or parties that already happened).
+    const [[store]] = await conn.query('SELECT timezone FROM stores WHERE id=?', [b.store_id]);
+    if (b.status === 'confirmed' && b.party_date >= u.nowInTz(store.timezone).date) {
+      ids.push(await jobs.enqueue('notify.party_cancelled', { bookingId, at: new Date().toISOString() }, conn));
+    }
+    return ids;
   });
   jobs.kick(jobIds);
 }
@@ -225,9 +231,15 @@ async function reschedule(bookingId, { date, start, user }) {
     const [[b]] = await conn.query('SELECT * FROM bookings WHERE id=? FOR UPDATE', [bookingId]);
     if (!['confirmed', 'hold', 'pending_payment'].includes(b.status)) throw new u.HttpError(400, 'Only active bookings can be rescheduled');
     const slot = await assertCapacity(conn, store, date, start, { staff: true, excludeBookingId: b.id });
-    await conn.query('UPDATE bookings SET party_date=?, start_time=?, end_time=?, rsvp_deadline=? WHERE id=?', [date, slot.start, slot.end, rsvpDeadline(store, date), b.id]);
+    if (b.party_date === date && u.hhmm(b.start_time) === slot.start) return []; // nothing changed
+    // reminder_sent_at is cleared so the new date gets its own reminder.
+    await conn.query('UPDATE bookings SET party_date=?, start_time=?, end_time=?, rsvp_deadline=?, reminder_sent_at=NULL WHERE id=?', [date, slot.start, slot.end, rsvpDeadline(store, date), b.id]);
     await audit({ userId: user?.id, actor: `user:${user?.id}`, action: 'booking.rescheduled', entity: 'booking', entityId: b.id, details: { from: [b.party_date, b.start_time], to: [date, slot.start] } }, conn);
-    return b.status === 'confirmed' ? [await jobs.enqueue('gcal.upsert', { bookingId: b.id }, conn)] : [];
+    if (b.status !== 'confirmed') return [];
+    return [
+      await jobs.enqueue('gcal.upsert', { bookingId: b.id }, conn),
+      await jobs.enqueue('notify.party_moved', { bookingId: b.id, at: new Date().toISOString(), from: { date: b.party_date, start: u.hhmm(b.start_time) } }, conn),
+    ];
   });
   jobs.kick(jobIds);
 }
@@ -254,9 +266,10 @@ async function completePast() {
 }
 
 // Confirmed parties within the next `days` days (store-local) that have not had a reminder yet.
-async function dueForReminder(days = 2) {
+async function dueForReminder(days = 2, { contactHoursOnly = false } = {}) {
   const out = [];
   for (const s of await storetime.storeDates()) {
+    if (contactHoursOnly && storetime.minutesUntilContact(s.timezone)) continue;
     const rows = await db.query(
       `SELECT id FROM bookings WHERE store_id=? AND status='confirmed' AND reminder_sent_at IS NULL AND party_date BETWEEN ? AND ?`,
       [s.id, s.today, u.addDays(s.today, days)]);
@@ -266,9 +279,10 @@ async function dueForReminder(days = 2) {
 }
 
 // Parties that finished before today (store-local) in the last 7 days and have had no thank-you yet.
-async function dueForThankYou() {
+async function dueForThankYou({ contactHoursOnly = false } = {}) {
   const out = [];
   for (const s of await storetime.storeDates()) {
+    if (contactHoursOnly && storetime.minutesUntilContact(s.timezone)) continue;
     const rows = await db.query(
       `SELECT id FROM bookings WHERE store_id=? AND status IN ('confirmed','completed') AND thankyou_sent_at IS NULL
          AND party_date < ? AND party_date >= ?`,

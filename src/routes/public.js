@@ -97,9 +97,9 @@ r.post('/party/:token/guests', writeLimiter, async (req, res) => {
   const b = await partyOr404(req.params.token);
   if (['cancelled', 'expired'].includes(b.status)) throw new u.HttpError(400, 'This party is not active');
   const added = await rsvp.addGuests(b, Array.isArray(req.body.guests) ? req.body.guests : [req.body]);
-  let sent = 0;
-  if (req.body.sendNow && b.status === 'confirmed') sent = await rsvp.sendInvites(b);
-  res.status(201).json({ added, sent });
+  let out = { queued: 0, noText: 0 };
+  if (req.body.sendNow && b.status === 'confirmed') out = await rsvp.sendInvites(b);
+  res.status(201).json({ added, sent: out.queued, noText: out.noText });
 });
 
 r.delete('/party/:token/guests/:id', async (req, res) => {
@@ -111,8 +111,7 @@ r.delete('/party/:token/guests/:id', async (req, res) => {
 r.post('/party/:token/invite', writeLimiter, async (req, res) => {
   const b = await partyOr404(req.params.token);
   const ids = Array.isArray(req.body.guestIds) ? req.body.guestIds.map((x) => u.int(x, { min: 1 })) : null;
-  const n = await rsvp.sendInvites(b, { guestIds: ids, resend: !!req.body.resend });
-  res.json({ queued: n });
+  res.json(await rsvp.sendInvites(b, { guestIds: ids, resend: !!req.body.resend }));
 });
 
 // Pay the deposit for a held booking, or the remaining balance of a confirmed party.
@@ -153,7 +152,8 @@ r.get('/rsvp/:token', async (req, res) => {
   await rsvp.markVisited(g);
   // Only this guest's own data + public party info. Never other guests' details.
   res.json({
-    guest: { childName: g.child_name, parentName: g.parent_name, email: g.email, phone: g.phone, status: g.status, kidsCount: g.kids_count, adultsCount: g.adults_count },
+    guest: { childName: g.child_name, parentName: g.parent_name, email: g.email, phone: g.phone, status: g.status, kidsCount: g.kids_count, adultsCount: g.adults_count,
+      rewardsOptIn: !!g.rewards_opt_in, marketingOptIn: !!g.marketing_opt_in },
     party: {
       birthdayChild: g.birthday_child, age: g.child_age, date: g.party_date, start: u.hhmm(g.start_time), end: u.hhmm(g.end_time),
       storeName: g.store_name, storeAddress: g.store_address, storePhone: g.store_phone, hostName: g.organizer_name,

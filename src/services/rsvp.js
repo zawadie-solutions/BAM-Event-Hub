@@ -4,6 +4,7 @@ const u = require('../util');
 const jobs = require('./jobs');
 const contacts = require('./contacts');
 const { audit } = require('./audit');
+const { smsConfigured } = require('./messaging');
 
 async function counts(bookingId) {
   const r = await db.one(
@@ -54,7 +55,8 @@ async function removeGuest(booking, guestId) {
   await db.query("DELETE FROM guests WHERE id=? AND booking_id=? AND status IN ('not_sent','invited')", [guestId, booking.id]);
 }
 
-// Queue invitations (email and/or SMS per available contact details).
+// Queue invitations (email and/or SMS per available contact details). `noText` counts families we
+// can't reach because they only have a mobile number and texting isn't set up on this server.
 async function sendInvites(booking, { guestIds = null, resend = false } = {}) {
   if (!['confirmed'].includes(booking.status)) throw new u.HttpError(400, 'Invitations can be sent once the party is confirmed');
   const where = guestIds && guestIds.length ? 'AND id IN (?)' : (resend ? "AND status='invited'" : "AND status='not_sent'");
@@ -66,7 +68,8 @@ async function sendInvites(booking, { guestIds = null, resend = false } = {}) {
     if (g.phone) ids.push(await jobs.enqueue('notify.invite', { guestId: g.id, channel: 'sms' }));
   }
   jobs.kick(ids);
-  return guests.length;
+  const noText = smsConfigured() ? 0 : guests.filter((g) => !g.email).length;
+  return { queued: guests.length - noText, noText };
 }
 
 async function guestByToken(t) {
@@ -74,14 +77,21 @@ async function guestByToken(t) {
   return db.one(
     `SELECT g.*, b.child_name AS birthday_child, b.child_age, b.party_date, b.start_time, b.end_time, b.status AS booking_status,
             b.rsvp_deadline, b.id AS booking_id, s.name AS store_name, s.address AS store_address, s.phone AS store_phone,
-            c.name AS organizer_name
+            c.name AS organizer_name, gc.rewards_opt_in, gc.marketing_opt_in
      FROM guests g JOIN bookings b ON b.id=g.booking_id JOIN stores s ON s.id=b.store_id
      LEFT JOIN contacts c ON c.id=b.organizer_contact_id
+     LEFT JOIN contacts gc ON gc.id=g.contact_id
      WHERE g.invite_token=?`, [t]);
 }
 
 async function markVisited(guest) {
   if (!guest.visited_at) await db.query('UPDATE guests SET visited_at=UTC_TIMESTAMP() WHERE id=?', [guest.id]);
+}
+
+// Families who are coming leave both an email and a mobile; a "no" needs only one of them.
+function checkContact(response, email, phone) {
+  if (response === 'accepted' && !(email && phone)) throw new u.HttpError(400, 'Please give both an email and a mobile number');
+  if (!email && !phone) throw new u.HttpError(400, 'Please give an email or mobile number');
 }
 
 async function respond(guest, input, meta = {}) {
@@ -93,15 +103,18 @@ async function respond(guest, input, meta = {}) {
   const parentName = u.str(input.parentName, { required: true, name: 'Parent/guardian name', max: 150 });
   const email = u.email(input.email, { name: 'Email' });
   const phone = u.phone(input.phone, { name: 'Mobile phone' });
-  if (!email && !phone) throw new u.HttpError(400, 'Please give an email or mobile number');
+  checkContact(response, email, phone);
   const kids = response === 'accepted' ? u.int(input.kidsCount, { min: 1, max: 6, name: 'Kids attending', def: 1 }) : 0;
   const adults = response === 'accepted' ? u.int(input.adultsCount, { min: 0, max: 6, name: 'Adults attending', def: 1 }) : 0;
-  const rewardsOptIn = !!input.rewardsOptIn;
-  const marketingOptIn = !!input.marketingOptIn;
 
   const jobIds = await db.tx(async (conn) => {
     const [[g]] = await conn.query('SELECT * FROM guests WHERE id=? FOR UPDATE', [guest.id]);
     const [[b]] = await conn.query('SELECT store_id FROM bookings WHERE id=?', [g.booking_id]);
+    // Not answered this time (undefined) = keep what the family chose before.
+    const [[prev]] = g.contact_id ? await conn.query('SELECT rewards_opt_in, marketing_opt_in FROM contacts WHERE id=?', [g.contact_id]) : [[]];
+    const choice = (v, before) => (v === undefined ? !!before : !!v);
+    const rewardsOptIn = choice(input.rewardsOptIn, prev?.rewards_opt_in);
+    const marketingOptIn = choice(input.marketingOptIn, prev?.marketing_opt_in);
     const contactId = await contacts.upsert(conn, {
       contactId: g.contact_id, storeId: b.store_id, bookingId: g.booking_id, role: 'guest',
       name: parentName, email, phone, rewardsOptIn, marketingOptIn,
@@ -145,7 +158,7 @@ async function joinViaLink(party, input, meta = {}) {
   const childName = u.str(input.childName, { required: true, name: "Your child's name", max: 100 });
   const email = u.email(input.email, { name: 'Email' });
   const phone = u.phone(input.phone, { name: 'Mobile phone' });
-  if (!email && !phone) throw new u.HttpError(400, 'Please give an email or mobile number');
+  checkContact(input.response, email, phone); // before a guest record is created
 
   let guest = await db.one(
     `SELECT id, invite_token FROM guests WHERE booking_id=? AND LOWER(child_name)=LOWER(?)
@@ -164,7 +177,9 @@ async function joinViaLink(party, input, meta = {}) {
   }
   const full = await guestByToken(guest.invite_token);
   await markVisited(full);
-  const r = await respond(full, input, meta);
+  // The shared link opens a blank form, so an unticked box there doesn't withdraw an earlier opt-in.
+  // (Withdrawing works from the family's own link, where their choices are shown.)
+  const r = await respond(full, { ...input, rewardsOptIn: input.rewardsOptIn || undefined, marketingOptIn: input.marketingOptIn || undefined }, meta);
   return { ...r, token: guest.invite_token };
 }
 

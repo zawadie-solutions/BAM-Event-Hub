@@ -121,9 +121,10 @@ async function deleteEvent(bookingId) {
 async function syncBusy(store) {
   if (!enabled() || !store.gcal_refresh_token) return 0;
   const timeMin = new Date().toISOString();
-  const timeMax = new Date(Date.now() + config.google.syncDays * 86400000).toISOString();
+  const timeMax = new Date(Date.now() + Math.max(config.google.syncDays, store.max_advance_days) * 86400000).toISOString();
   const rows = [];
   const deletedParties = []; // our party events that someone deleted in Google Calendar
+  const wrongTimezone = [];  // our party events created before the store's timezone was changed
   let pageToken;
   do {
     const q = new URLSearchParams({ timeMin, timeMax, singleEvents: 'true', showDeleted: 'true', maxResults: '2500', ...(pageToken ? { pageToken } : {}) });
@@ -131,8 +132,11 @@ async function syncBusy(store) {
     for (const ev of r.items || []) {
       const bamId = ev.extendedProperties?.private?.bamBookingId;
       if (ev.status === 'cancelled') { if (bamId) deletedParties.push({ bookingId: Number(bamId), eventId: ev.id }); continue; }
-      if (ev.transparency === 'transparent') continue;
-      if (bamId) continue; // our own party events
+      if (!bamId && ev.transparency === 'transparent') continue;
+      if (bamId) { // our own party events
+        if (ev.start?.timeZone && ev.start.timeZone !== store.timezone) wrongTimezone.push({ bookingId: Number(bamId), eventId: ev.id });
+        continue;
+      }
       if (ev.start?.date) { // all-day, end date exclusive
         for (let d = ev.start.date; d < ev.end.date; d = u.addDays(d, 1)) rows.push([store.id, d, '00:00', '23:59']);
         continue;
@@ -152,30 +156,61 @@ async function syncBusy(store) {
     await conn.query('DELETE FROM calendar_busy WHERE store_id=?', [store.id]);
     if (rows.length) await conn.query('INSERT INTO calendar_busy (store_id, date, start_time, end_time) VALUES ?', [rows]);
   });
-  await cancelDeletedParties(store, deletedParties);
+  await alertDeletedParties(store, deletedParties);
+  await fixTimezones(store, wrongTimezone);
   return rows.length;
 }
 
-// A party event deleted from the store's Google Calendar cancels the booking, so its date opens
-// up again for parents. The store gets an email to contact the family and refund if needed.
-// Only active parties whose current event was deleted are affected (not ones we deleted ourselves).
-async function cancelDeletedParties(store, deleted) {
-  if (!deleted.length) return 0;
-  const bookings = require('./bookings');
+// A party event deleted in Google Calendar does NOT cancel the party (it may be paid, and a deletion
+// is easily a slip). The store gets one email and decides: cancel it in the dashboard, or leave it.
+async function alertDeletedParties(store, deleted) {
   const jobs = require('./jobs');
   let n = 0;
   for (const d of deleted) {
-    const b = await db.one(
-      "SELECT id FROM bookings WHERE id=? AND store_id=? AND gcal_event_id=? AND status IN ('confirmed','hold','pending_payment')",
+    // Forgetting the event id makes this a one-time alert; the event is re-created on the next change.
+    const [res] = await db.pool.query(
+      "UPDATE bookings SET gcal_event_id=NULL WHERE id=? AND store_id=? AND gcal_event_id=? AND status='confirmed'",
       [d.bookingId, store.id, d.eventId]);
-    if (!b) continue;
-    await db.query('UPDATE bookings SET gcal_event_id=NULL WHERE id=?', [b.id]);
-    await bookings.cancel(b.id, { user: null, reason: 'Party was deleted from the store Google Calendar' });
-    jobs.kick([await jobs.enqueue('notify.staff_alert', { bookingId: b.id, message: 'This party was deleted from the store\'s Google Calendar, so it has been cancelled in BAM Events Hub and the date is open for booking again. Please contact the organizer and issue a refund if one is due.' })]);
+    if (!res.affectedRows) continue;
+    jobs.kick([await jobs.enqueue('notify.staff_alert', { bookingId: d.bookingId, message: 'This party was deleted from the store\'s Google Calendar, but it is STILL BOOKED and its time is still taken. If the party is really off, open it in BAM Events Hub and choose "Cancel party" so the family is told. If it was deleted by mistake, you don\'t need to do anything: it goes back on the calendar the next time the party changes (for example, when a guest replies).' })]);
     n++;
   }
-  if (n) console.log(`[gcal] store ${store.id}: cancelled ${n} parties deleted from Google Calendar`);
+  if (n) console.log(`[gcal] store ${store.id}: ${n} booked parties were deleted in Google Calendar; store alerted`);
   return n;
 }
 
-module.exports = { enabled, authUrl, handleCallback, listCalendars, upsertEvent, deleteEvent, syncBusy };
+// Party times are store-local, so after a timezone change the Google events must be rewritten.
+async function fixTimezones(store, events) {
+  const jobs = require('./jobs');
+  const ids = [];
+  for (const e of events) {
+    const b = await db.one("SELECT id FROM bookings WHERE id=? AND store_id=? AND gcal_event_id=? AND status='confirmed'", [e.bookingId, store.id, e.eventId]);
+    if (b) ids.push(await jobs.enqueue('gcal.upsert', { bookingId: b.id }));
+  }
+  jobs.kick(ids);
+}
+
+// Sync every connected store. Runs from the in-app timer and from cron-sync.js; a MySQL named lock
+// (held on one connection) makes sure only one of them runs at a time.
+const SYNC_LOCK = 'bam_gcal_sync';
+async function syncAll() {
+  if (!enabled()) return 0;
+  const conn = await db.pool.getConnection();
+  try {
+    const [[{ got }]] = await conn.query('SELECT GET_LOCK(?, 0) AS got', [SYNC_LOCK]);
+    if (!got) return 0;
+    try {
+      const stores = await db.query('SELECT * FROM stores WHERE is_active=1 AND gcal_refresh_token IS NOT NULL');
+      for (const s of stores) {
+        try { await syncBusy(s); } catch (e) { console.error(`[gcal] store ${s.id} sync failed: ${e.message}`); }
+      }
+      return stores.length;
+    } finally {
+      await conn.query('SELECT RELEASE_LOCK(?)', [SYNC_LOCK]);
+    }
+  } finally {
+    conn.release();
+  }
+}
+
+module.exports = { enabled, authUrl, handleCallback, listCalendars, upsertEvent, deleteEvent, syncBusy, syncAll };

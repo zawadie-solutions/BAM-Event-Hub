@@ -171,6 +171,19 @@ async function attribution({ storeIds = null, from = null, to = null } = {}) {
     for (const k of ['paid_cents', 'contacts_total', 'rewards_opt_ins', 'matched_customers', ...Object.keys(WINDOWS)]) acc[k] = (acc[k] || 0) + Number(r[k] || 0);
     return acc;
   }, { parties: rows.length });
+  // A family can attend several parties: their purchases show beside each party, but the totals
+  // count every purchase (and every customer) once.
+  const once = await db.one(
+    `SELECT ${Object.keys(WINDOWS).map((k) => `COALESCE(SUM(IF(x.\`${k}\`, x.amount_cents, 0)),0) AS \`${k}\``).join(', ')}
+     FROM (SELECT t.id, t.amount_cents, ${Object.entries(WINDOWS).map(([k, days]) =>
+    `MAX(t.txn_at >= b.party_date AND t.txn_at < DATE_ADD(b.party_date, INTERVAL ${days + 1} DAY)) AS \`${k}\``).join(', ')}
+           FROM bookings b JOIN contacts c ON c.booking_id=b.id AND c.oneshop_status='synced'
+           JOIN oneshop_transactions t ON t.oneshop_customer_id=c.oneshop_customer_id
+           WHERE ${where.join(' AND ')} GROUP BY t.id, t.amount_cents) x`, params);
+  const people = await db.one(
+    `SELECT COUNT(DISTINCT c.oneshop_customer_id) AS n FROM bookings b JOIN contacts c ON c.booking_id=b.id AND c.oneshop_status='synced' WHERE ${where.join(' AND ')}`, params);
+  for (const k of Object.keys(WINDOWS)) totals[k] = Number(once[k]);
+  totals.matched_customers = Number(people.n);
   const lastImport = await db.one("SELECT value FROM sync_state WHERE name='oneshop_last_import'");
   return { mode: config.oneshop.mode, lastImport: lastImport?.value || null, totals, parties: rows };
 }

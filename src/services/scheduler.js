@@ -8,6 +8,7 @@
 const db = require('../db');
 const jobs = require('./handlers');
 const bookings = require('./bookings');
+const gcal = require('./gcal');
 
 const LOCK = 'bam_cron_jobs';
 
@@ -21,14 +22,14 @@ async function tick({ budgetMs = 4 * 60_000 } = {}) {
       const expired = await bookings.expireHolds();
       const completed = await bookings.completePast();
 
-      // Party reminder: once, up to 2 days before the party (store-local dates).
-      const reminders = await bookings.dueForReminder(2);
+      // Party reminder: once, up to 2 days before the party (store-local dates), 9am-8pm store time.
+      const reminders = await bookings.dueForReminder(2, { contactHoursOnly: true });
       for (const id of reminders) {
-        await jobs.enqueue('notify.reminder', { bookingId: id });
+        await jobs.enqueue('notify.reminder', { bookingId: id, at: new Date().toISOString() });
         await db.query('UPDATE bookings SET reminder_sent_at=UTC_TIMESTAMP() WHERE id=?', [id]);
       }
-      // Thank-you: once, the day after the party.
-      const thanks = await bookings.dueForThankYou();
+      // Thank-you: once, the day after the party, 9am-8pm store time.
+      const thanks = await bookings.dueForThankYou({ contactHoursOnly: true });
       for (const id of thanks) {
         await jobs.enqueue('notify.thank_you', { bookingId: id });
         await db.query('UPDATE bookings SET thankyou_sent_at=UTC_TIMESTAMP() WHERE id=?', [id]);
@@ -56,6 +57,11 @@ function start(intervalMs = 60_000) {
     .catch((e) => console.error('[scheduler] failed:', e.message));
   setTimeout(run, 5_000).unref();
   setInterval(run, intervalMs).unref();
+
+  // Google Calendar: pull busy times every 5 minutes so they block bookings without any cron.
+  const sync = () => gcal.syncAll().catch((e) => console.error('[gcal] sync failed:', e.message));
+  setTimeout(sync, 10_000).unref();
+  setInterval(sync, 5 * 60_000).unref();
 }
 
 module.exports = { tick, start };

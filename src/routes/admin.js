@@ -103,6 +103,7 @@ r.get('/admin/google/callback', requireUser, async (req, res) => {
     const jobIds = [];
     for (const b of upcoming) jobIds.push(await jobs.enqueue('gcal.upsert', { bookingId: b.id }));
     jobs.kick(jobIds);
+    gcal.syncAll().catch((e) => console.error('[gcal] sync failed:', e.message)); // busy times block bookings right away
     console.log(`[gcal] store ${s.storeId} connected by user ${req.user.id}; queued ${jobIds.length} upcoming parties`);
     res.redirect(`/admin/#/settings?store=${s.storeId}&google=connected`);
   } catch (e) {
@@ -194,7 +195,15 @@ r.put('/admin/stores/:id', async (req, res) => {
   const f = storeFields(req.body);
   if (!validTz(f.timezone)) throw new u.HttpError(400, 'Unknown timezone');
   if (req.user.role === 'corporate_admin' && req.body.is_active !== undefined) f.is_active = req.body.is_active ? 1 : 0;
+  const before = await db.one('SELECT timezone FROM stores WHERE id=?', [id]);
   await db.pool.query('UPDATE stores SET ? WHERE id=?', [f, id]);
+  // Party times are store-local: a new timezone moves them on the Google Calendar too.
+  if (before && before.timezone !== f.timezone) {
+    const upcoming = await db.query("SELECT id FROM bookings WHERE store_id=? AND status='confirmed' AND gcal_event_id IS NOT NULL AND party_date >= UTC_DATE() - INTERVAL 1 DAY", [id]);
+    const jobIds = [];
+    for (const b of upcoming) jobIds.push(await jobs.enqueue('gcal.upsert', { bookingId: b.id }));
+    jobs.kick(jobIds);
+  }
   await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'store.updated', entity: 'store', entityId: id, details: f });
   res.json({ ok: true });
 });

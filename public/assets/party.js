@@ -62,9 +62,9 @@
       </div>`;
     $$('#notify button').forEach((b) => b.classList.toggle('on', b.dataset.v === party.notifyChannel));
     if ($('#payBalance')) $('#payBalance').onclick = async (e) => {
-      busy(e.currentTarget, true);
+      const btn = e.currentTarget; busy(btn, true);
       try { const r = await api(`/public/party/${t}/pay`, { method: 'POST', body: {} }); location.href = r.url; }
-      catch (er) { busy(e.currentTarget, false); toast(er.message, 'error'); }
+      catch (er) { busy(btn, false); toast(er.message, 'error'); }
     };
     const active = ['confirmed', 'hold', 'pending_payment'].includes(party.status);
     $('#addCard').hidden = !active;
@@ -141,9 +141,15 @@
     load(false);
   });
 
-  async function addGuests(items, btn) {
+  // Families with only a mobile number can't be invited until texting is set up: say so plainly.
+  function inviteToast(r, doneText) {
+    if (r.noText) toast(`${r.sent || r.queued ? doneText + '. ' : ''}${r.noText} famil${r.noText === 1 ? 'y has' : 'ies have'} only a mobile number and texting isn't available yet. Send them your RSVP link instead.`, 'error');
+    else toast(doneText);
+  }
+
+  async function addGuests(items) {
     const r = await api(`/public/party/${t}/guests`, { method: 'POST', body: { guests: items, sendNow: party.status === 'confirmed' } });
-    toast(r.sent ? `Invitation sent to ${r.sent} famil${r.sent === 1 ? 'y' : 'ies'}` : `${r.added} guest${r.added === 1 ? '' : 's'} added`);
+    inviteToast(r, r.sent ? `Sending invitations to ${r.sent} famil${r.sent === 1 ? 'y' : 'ies'}` : `${r.added} guest${r.added === 1 ? '' : 's'} added`);
     await load(false);
     return r;
   }
@@ -182,21 +188,21 @@
     if (!list.length) { $('#pasteHint').textContent = 'Nothing to add yet.'; return; }
     const bad = list.filter((g) => !g.childName || (!g.phone && !g.email));
     if (bad.length) { $('#pasteHint').textContent = `${bad.length} line${bad.length === 1 ? ' needs' : 's need'} a name and a mobile or email: ${bad.map((g) => g.childName || g.phone || g.email).join(', ')}`; return; }
-    busy(e.currentTarget, true, 'Sending…');
+    const btn = e.currentTarget; busy(btn, true, 'Sending…');
     try { await addGuests(list); $('#pasteText').value = ''; $('#pasteHint').textContent = ''; $('#pasteBox').hidden = true; }
     catch (er) { $('#pasteHint').textContent = er.message; }
-    busy(e.currentTarget, false);
+    busy(btn, false);
   });
 
   $('#sendInvites').addEventListener('click', async (e) => {
-    busy(e.currentTarget, true);
-    try { const r = await api(`/public/party/${t}/invite`, { method: 'POST', body: {} }); toast(`Sending ${r.queued} invitation${r.queued === 1 ? '' : 's'}`); } catch (er) { toast(er.message, 'error'); }
-    busy(e.currentTarget, false); setTimeout(() => load(false), 1500);
+    const btn = e.currentTarget; busy(btn, true);
+    try { const r = await api(`/public/party/${t}/invite`, { method: 'POST', body: {} }); inviteToast(r, `Sending ${r.queued} invitation${r.queued === 1 ? '' : 's'}`); } catch (er) { toast(er.message, 'error'); }
+    busy(btn, false); setTimeout(() => load(false), 1500);
   });
   $('#resend').addEventListener('click', async (e) => {
-    busy(e.currentTarget, true);
-    try { const r = await api(`/public/party/${t}/invite`, { method: 'POST', body: { resend: true } }); toast(`Reminder sent to ${r.queued} famil${r.queued === 1 ? 'y' : 'ies'}`); } catch (er) { toast(er.message, 'error'); }
-    busy(e.currentTarget, false);
+    const btn = e.currentTarget; busy(btn, true);
+    try { const r = await api(`/public/party/${t}/invite`, { method: 'POST', body: { resend: true } }); inviteToast(r, `Sending a reminder to ${r.queued} famil${r.queued === 1 ? 'y' : 'ies'}`); } catch (er) { toast(er.message, 'error'); }
+    busy(btn, false);
   });
   $('#notify').addEventListener('click', async (e) => {
     const b = e.target.closest('button'); if (!b) return;

@@ -47,8 +47,8 @@ src/routes/public.js      parent booking, organizer party page, guest RSVP
 src/routes/admin.js       auth, stores/config, bookings, reports, users, integrations
 src/routes/webhooks.js    Stripe + Twilio callbacks
 src/services/*            booking engine, availability, payments, gcal, messaging, rsvp, oneshop, jobs
-scripts/cron-jobs.js      every minute: jobs queue, hold expiry, reminders
-scripts/cron-sync.js      every 15 min: Google busy sync, OneShop contacts + transactions
+scripts/cron-jobs.js      every minute: jobs queue, hold expiry, reminders + thank-yous (9am-8pm store time)
+scripts/cron-sync.js      every 15 min: Google busy sync (the running app also does this every 5 min), OneShop contacts + transactions
 db/schema.sql             full schema (idempotent)
 public/                   static frontend
 docs/                     deployment + OneShop notes

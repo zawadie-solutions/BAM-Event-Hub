@@ -117,7 +117,7 @@ r.post('/party/:token/invite', writeLimiter, async (req, res) => {
 // Pay the deposit for a held booking, or the remaining balance of a confirmed party.
 r.post('/party/:token/pay', writeLimiter, async (req, res) => {
   const b = await partyOr404(req.params.token);
-  if (b.status === 'confirmed') {
+  if (['confirmed', 'completed'].includes(b.status)) {
     if (b.paid_cents >= b.total_cents) throw new u.HttpError(409, 'This party is already paid in full.');
     return res.json(await payments.startCheckout(b));
   }
@@ -133,7 +133,7 @@ r.get('/party/:token/mock-pay', async (req, res) => {
   if (config.payments.mode !== 'mock' || config.isProd) throw new u.HttpError(403, 'Mock payments disabled');
   const p = await payments.mockPayment(b, req.query.p);
   if (!p) throw new u.HttpError(404, 'Payment not found');
-  res.json({ amountCents: p.amount_cents, status: p.status, isBalance: b.status === 'confirmed' });
+  res.json({ amountCents: p.amount_cents, status: p.status, isBalance: ['confirmed', 'completed'].includes(b.status) });
 });
 r.post('/party/:token/mock-pay', async (req, res) => {
   const b = await partyOr404(req.params.token);

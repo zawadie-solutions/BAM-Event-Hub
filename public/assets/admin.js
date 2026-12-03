@@ -204,15 +204,14 @@
           <div class="row between" style="align-items:flex-start">
             <div><h2 style="font-size:21px">${esc(b.child_name)}'s party${b.child_age ? ` · turning ${b.child_age}` : ''}</h2>
               <p class="muted">${fmtDate(b.party_date)} · ${fmtTime(b.start_time)}–${fmtTime(b.end_time)}</p>
-              <p class="muted" style="font-size:13.5px">${esc(b.store_name)} · ${esc(b.package_name)} · ${b.source === 'staff' ? 'Booked by staff' : 'Booked online'}</p></div>
-            <div class="stack-sm" style="text-align:right">${chip(b.status)}<div>${chip(b.payment_status)}</div></div>
+              <p class="muted" style="font-size:13.5px">${esc(b.store_name)} · ${esc(b.package_name)}</p></div>
+            <div class="stack-sm" style="text-align:right">${chip(b.status)}<div>${chip(b.payment_status)}</div><div class="muted" style="font-size:12.5px">${money(b.paid_cents)} of ${money(b.total_cents)} paid</div></div>
           </div>
           <div class="counts" style="margin-top:14px">
             <div class="count yes"><div class="n">${c.accepted}</div><div class="t">Families yes</div></div>
             <div class="count no"><div class="n">${c.declined}</div><div class="t">No</div></div>
             <div class="count wait"><div class="n">${c.pending}</div><div class="t">Waiting</div></div>
           </div>
-          <p class="muted" style="font-size:13.5px;margin-top:10px"><b style="color:var(--text)">${c.kidsComing} kid${c.kidsComing === 1 ? '' : 's'} + ${c.adultsComing} adult${c.adultsComing === 1 ? '' : 's'}</b> expected · ${b.expected_guests} kids planned at booking</p>
         </div>
 
         <div class="card stack-sm">
@@ -221,26 +220,18 @@
             <div class="muted" style="font-size:13.5px"><a href="tel:${esc(b.organizer_phone)}">${esc(b.organizer_phone || '')}</a> · <a href="mailto:${esc(b.organizer_email)}">${esc(b.organizer_email || '')}</a></div></div>
             <span style="margin-left:auto">${b.organizer_rewards ? '<span class="chip purple">Rewards opt-in</span>' : ''}</span></div>
           ${b.notes ? `<div class="notice" style="margin-top:6px"><b>Parent notes:</b> ${esc(b.notes)}</div>` : ''}
-          <div class="row" style="margin-top:6px"><button class="btn ghost sm" id="copyLink">Copy organizer's party link</button>${d.shareLink ? '<button class="btn ghost sm" id="copyShare">Copy party RSVP link</button>' : ''}</div>
-          <p class="hint">The party RSVP link is the one link guests use to reply. It only works for this party.</p>
+          <div class="row" style="margin-top:6px"><button class="btn ghost sm" id="copyLink">Copy parent's party link</button>${d.shareLink ? '<button class="btn ghost sm" id="copyShare">Copy guest RSVP link</button>' : ''}</div>
         </div>
 
         <div class="card flush">
           <div class="card-head"><h3>Guests (${d.guests.length})</h3></div>
           <div class="table-wrap" style="margin-top:10px">${d.guests.length ? `<table><thead><tr><th>Child</th><th>Parent</th><th>RSVP</th><th>Rewards</th><th>Attended</th></tr></thead><tbody>
-            ${d.guests.map((g) => `<tr><td><b>${esc(g.child_name)}</b>${g.status === 'accepted' ? `<div class="faint" style="font-size:12px">${g.kids_count}k · ${g.adults_count}a</div>` : ''}</td>
+            ${d.guests.map((g) => `<tr><td><b>${esc(g.child_name)}</b></td>
               <td>${esc(g.parent_name || '')}<div class="muted" style="font-size:12px">${esc(g.phone || g.email || '')}</div></td>
-              <td>${chip(g.status)}${g.status === 'invited' && g.visited_at ? '<div class="faint" style="font-size:11.5px">opened</div>' : ''}</td>
+              <td>${chip(g.status)}${g.status === 'accepted' ? `<div class="faint" style="font-size:12px;white-space:nowrap">${g.kids_count} kid${g.kids_count === 1 ? '' : 's'}, ${g.adults_count} adult${g.adults_count === 1 ? '' : 's'}</div>` : ''}${g.status === 'invited' && g.visited_at ? '<div class="faint" style="font-size:11.5px">opened</div>' : ''}</td>
               <td>${g.rewards_opt_in ? chip(g.oneshop_status === 'synced' ? 'synced' : 'pending').replace('Pending', 'Opted in') : '<span class="faint">–</span>'}</td>
               <td><select data-att="${g.id}" style="min-height:32px;padding:4px 8px;width:auto"><option value="">–</option><option value="1"${g.attended === 1 ? ' selected' : ''}>Yes</option><option value="0"${g.attended === 0 ? ' selected' : ''}>No</option></select></td></tr>`).join('')}
             </tbody></table>` : '<div class="empty">The organizer has not added guests yet.</div>'}</div>
-        </div>
-
-        <div class="card stack-sm">
-          <h3>Party-day details</h3>
-          <div class="field" style="margin:0"><label for="att">Head-count on the day</label><input id="att" type="number" min="0" value="${b.attended_count ?? ''}" style="max-width:200px"></div>
-          <div class="field" style="margin:0"><label for="sn">Staff notes</label><textarea id="sn">${esc(b.staff_notes || '')}</textarea></div>
-          <div class="row"><button class="btn" id="saveB">Save</button></div>
         </div>
 
         ${active ? `<div class="card stack-sm">
@@ -250,23 +241,18 @@
           <p class="hint">Refunds are issued from the Stripe dashboard; the booking updates automatically.</p>
         </div>` : ''}
 
-        <div class="card stack-sm">
-          <div class="row between"><h3>Payments</h3><span>${chip(b.payment_status)} <b>${money(b.paid_cents)}</b> <span class="muted">of ${money(b.total_cents)}</span></span></div>
-          ${['confirmed', 'completed'].includes(b.status) && b.total_cents > b.paid_cents ? `
-          <div class="notice warn">Balance due: <b>${money(b.total_cents - b.paid_cents)}</b></div>
-          <div class="row"><input id="ipAmt" type="number" step="0.01" min="0.01" max="${((b.total_cents - b.paid_cents) / 100).toFixed(2)}" value="${((b.total_cents - b.paid_cents) / 100).toFixed(2)}" style="width:140px" aria-label="Amount paid in store ($)">
-            <button class="btn secondary" id="ipBtn">Record in-store payment</button></div>` : ''}
-          ${d.payments.length ? d.payments.map((p) => `<div class="row between"><span>${esc({ in_store: 'In store', stripe: 'Online (Stripe)', mock: 'Online (test)' }[p.provider] || p.provider)} · ${ago(p.created_at)}</span><span>${chip(p.status)} <b>${money(p.amount_cents)}</b>${p.refunded_cents ? ` <span class="muted">(−${money(p.refunded_cents)})</span>` : ''}</span></div>`).join('') : '<p class="muted">No payments recorded.</p>'}
-        </div>
-        <div class="card stack-sm">
-          <h3>Messages sent</h3>
-          <p class="hint" style="margin-top:-4px">Every email and text the system sent for this party, newest first. Sent automatically: booking confirmation, guest invitations, an alert to the parent on every RSVP, a reminder 2 days before, a thank-you the day after (both 9am–8pm store time), and a notice to everyone if the party is moved or cancelled.</p>
-          ${d.messages.length ? `<div class="list">${d.messages.slice(0, 25).map(messageRow).join('')}</div>` : '<p class="muted">None yet.</p>'}
-        </div>
-        <div class="card stack-sm">
-          <h3>History</h3>
-          ${d.history.map((h) => `<div class="row between" style="font-size:13px"><span>${esc(h.action)} <span class="faint">by ${esc(h.actor)}</span></span><span class="faint">${ago(h.created_at)}</span></div>`).join('')}
-        </div>
+        <details class="card fold"${b.staff_notes ? ' open' : ''}>
+          <summary>Staff notes</summary>
+          <p class="hint">Only people who sign in to this dashboard see these. They are never sent to the parent or guests.</p>
+          <textarea id="sn" aria-label="Staff notes" style="margin:8px 0">${esc(b.staff_notes || '')}</textarea>
+          <button class="btn sm" id="saveB">Save notes</button>
+        </details>
+
+        <details class="card fold" id="msgFold">
+          <summary>Messages sent (${d.messages.length})</summary>
+          ${d.messages.length ? `<div class="list">${d.messages.map(messageRow).join('')}</div>
+          <button class="btn danger sm" id="msgDel" style="margin-top:12px">Delete message history</button>` : '<p class="muted" style="margin-top:8px">None yet.</p>'}
+        </details>
       </div>`;
     $('#dClose').onclick = closeDrawer;
     $('#copyLink').onclick = async () => { try { await navigator.clipboard.writeText(d.partyLink); toast('Link copied'); } catch (_) { prompt('Organizer link', d.partyLink); } };
@@ -277,16 +263,14 @@
     $('#saveB').onclick = async (e) => {
       const btn = e.currentTarget; busy(btn, true);
       try {
-        const body = { staff_notes: $('#sn').value, attended_count: $('#att').value === '' ? null : Number($('#att').value) };
-        await api('/admin/bookings/' + b.id, { method: 'PATCH', body }); toast('Saved');
+        await api('/admin/bookings/' + b.id, { method: 'PATCH', body: { staff_notes: $('#sn').value } }); toast('Notes saved');
       } catch (er) { toast(er.message, 'error'); }
       busy(btn, false);
     };
-    if ($('#ipBtn')) $('#ipBtn').onclick = async (e) => {
-      const cents = Math.round(Number($('#ipAmt').value) * 100);
-      if (!(cents > 0)) return toast('Enter an amount', 'error');
+    if ($('#msgDel')) $('#msgDel').onclick = async (e) => {
+      if (!confirm(`Delete the message history for ${b.child_name}'s party?\n\nThis only clears the list here. Messages already sent stay with the people who got them. It can't be undone.`)) return;
       const btn = e.currentTarget; busy(btn, true);
-      try { await api(`/admin/bookings/${b.id}/payments`, { method: 'POST', body: { amount_cents: cents } }); toast(`Recorded ${money(cents)}`); openBooking(b.id); refreshBehind(); }
+      try { await api(`/admin/bookings/${b.id}/messages`, { method: 'DELETE', body: {} }); toast('Message history deleted'); await openBooking(b.id); }
       catch (er) { toast(er.message, 'error'); busy(btn, false); }
     };
     if (active) {
@@ -339,7 +323,7 @@
     $('#view').innerHTML = `
       <div class="split">
         <form class="card stack-sm" id="nb" novalidate>
-          <p class="muted" style="font-size:14px">For phone and walk-in bookings at <b>${esc(store.name)}</b>. The party is confirmed immediately; the organizer gets their link to invite guests.</p>
+          <p class="muted" style="font-size:14px">For phone and walk-in bookings at <b>${esc(store.name)}</b>. The party is confirmed right away. The parent gets a message with their party link, where they pay online and invite guests.</p>
           <div class="grid grid-2">
             <div class="field"><label>Package</label><select name="packageId">${store.packages.map((p) => `<option value="${p.id}">${esc(p.name)} · ${money(p.price_cents)}</option>`).join('')}</select></div>
             <div class="field"><label>Kids planned</label><input name="expectedGuests" type="number" min="1" value="${store.packages[0] ? store.packages[0].included_guests : 10}"></div>
@@ -351,7 +335,6 @@
             <div class="field"><label>Parent mobile</label><input name="organizerPhone" type="tel"></div>
           </div>
           <div class="field"><label>Parent email</label><input name="organizerEmail" type="email"></div>
-          <div class="field"><label>Payment</label><select name="paymentStatus"><option value="unpaid">Not paid yet (collect in store)</option><option value="deposit">Deposit paid in store</option><option value="paid">Paid in full in store</option></select></div>
           <div class="field"><label>Notes</label><textarea name="notes"></textarea></div>
           <label class="check strong"><input type="checkbox" name="rewardsOptIn"><span>Parent agreed to join BAM Rewards (read them the notice: “${esc(store.notices.rewards)}”)</span></label>
           <div id="nbErr" class="notice error" hidden></div>
@@ -383,7 +366,7 @@
     $('#pageTitle').textContent = 'Reports';
     const q = `from=${rRange.from}&to=${rRange.to}`;
     const [s, a] = await Promise.all([api(withStore('/admin/reports/summary?' + q)), api(withStore('/admin/reports/attribution?' + q))]);
-    const tot = s.byStore.reduce((acc, r) => { for (const k of ['parties', 'completed', 'cancelled', 'fees_cents', 'invited', 'responded', 'accepted', 'contacts', 'rewards_opt_ins', 'attended']) acc[k] = (acc[k] || 0) + Number(r[k] || 0); return acc; }, {});
+    const tot = s.byStore.reduce((acc, r) => { for (const k of ['parties', 'completed', 'cancelled', 'fees_cents', 'invited', 'responded', 'accepted', 'contacts', 'rewards_opt_ins']) acc[k] = (acc[k] || 0) + Number(r[k] || 0); return acc; }, {});
     const maxM = Math.max(1, ...s.byMonth.map((m) => m.parties));
     const pct = (n, d) => (d ? Math.round((100 * n) / d) + '%' : '–');
     const modeNote = a.mode === 'disabled' ? '<div class="notice warn">OneShop is not connected yet. Contacts and rewards opt-ins are being collected and will sync automatically once BAM provides API access.</div>'
@@ -409,15 +392,27 @@
           <div class="bars">${s.byMonth.map((m) => `<div class="b"><span class="val">${m.parties}</span><div class="bar" style="height:${(85 * m.parties) / maxM}%"></div><span class="lbl">${new Date(m.month + '-15T00:00:00Z').toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })}</span></div>`).join('') || '<div class="empty" style="width:100%">No data</div>'}</div></section>
       </div>
       <section class="card flush" style="margin-top:16px">
-        <div class="card-head"><div><h2>OneShop revenue attribution</h2><p class="muted" style="font-size:13px">In-store purchases by party families who were matched in OneShop, after the party date. Reported separately from party fees. A family at two parties shows beside both, but the totals count each purchase once. ${a.lastImport ? 'Last import ' + ago(a.lastImport) + '.' : ''}</p></div></div>
+        <div class="card-head"><div><h2>In-store spending after parties</h2><p class="muted" style="font-size:13px">What party families bought in the store on the party day and later, from OneShop. Party fees are not included. ${a.lastImport ? 'Last import ' + ago(a.lastImport) + '.' : ''}</p></div></div>
         <div style="padding:12px 20px 0">${modeNote}</div>
         <div class="grid grid-4" style="padding:16px 20px">
-          ${kpi('Party day', money0(a.totals.party_day), 'Spent on the day', '🎉', 'var(--pink-50)')}
-          ${kpi('Within 30 days', money0(a.totals.d30), 'Including party day', '📈', 'var(--primary-50)')}
-          ${kpi('Within 90 days', money0(a.totals.d90), 'Including party day', '📈', 'var(--primary-50)')}
-          <div class="kpi highlight"><div class="label">All tracked spend</div><div class="value">${money0(a.totals.all)}</div><div class="sub">${a.totals.matched_customers || 0} matched customers · ${a.totals.parties} parties</div></div>
+          ${kpi('Spent on the party day', money0(a.totals.party_day), 'In-store purchases', '🎉', 'var(--pink-50)')}
+          ${kpi('Spent within 30 days', money0(a.totals.d30), 'Including party day', '📈', 'var(--primary-50)')}
+          ${kpi('Spent within 90 days', money0(a.totals.d90), 'Including party day', '📈', 'var(--primary-50)')}
+          <div class="kpi highlight"><div class="label">Total spent so far</div><div class="value">${money0(a.totals.all)}</div><div class="sub">${a.totals.matched_customers || 0} families found in OneShop · ${a.totals.parties} parties</div></div>
         </div>
-        <div class="table-wrap"><table class="nowrap"><thead><tr><th>Party</th>${stores.length > 1 ? '<th>Store</th>' : ''}<th class="num">Contacts</th><th class="num">Rewards</th><th class="num">Matched</th><th class="num">Party fees</th><th class="num">Party day</th><th class="num">30 days</th><th class="num">90 days</th><th class="num">All</th></tr></thead>
+        <details class="fold" style="padding:0 20px 14px"><summary>What do the columns mean?</summary>
+          <dl class="legend">
+            <dt>Families</dt><dd>Parents whose details we have: the host and everyone who replied to the invitation.</dd>
+            <dt>Joined rewards</dt><dd>How many of them ticked the box to join BAM Rewards.</dd>
+            <dt>In OneShop</dt><dd>How many of those are now linked to a customer in OneShop. We can only see purchases for these families.</dd>
+            <dt>Party fees</dt><dd>What was paid for the party itself.</dd>
+            <dt>Spent party day</dt><dd>What the linked families bought in the store on the day of the party.</dd>
+            <dt>In 30 days / In 90 days</dt><dd>What they bought from the party day up to 30 or 90 days later. Each figure includes the one before it, so don't add them together.</dd>
+            <dt>Total so far</dt><dd>Everything they have bought since the party day, with no time limit.</dd>
+          </dl>
+          <p class="hint">A family that went to two parties shows beside both, but the totals above count each purchase once.</p>
+        </details>
+        <div class="table-wrap"><table class="nowrap"><thead><tr><th>Party</th>${stores.length > 1 ? '<th>Store</th>' : ''}<th class="num">Families</th><th class="num">Joined rewards</th><th class="num">In OneShop</th><th class="num">Party fees</th><th class="num">Spent party day</th><th class="num">In 30 days</th><th class="num">In 90 days</th><th class="num">Total so far</th></tr></thead>
           <tbody>${a.parties.map((p) => `<tr class="clickable" data-open="${p.id}"><td><b>${esc(p.child_name)}</b><div class="muted" style="font-size:12px">${fmtShort(p.party_date)}</div></td>${stores.length > 1 ? `<td>${esc(p.store_name)}</td>` : ''}
             <td class="num">${p.contacts_total}</td><td class="num">${p.rewards_opt_ins}</td><td class="num">${p.matched_customers}</td><td class="num">${money0(p.paid_cents)}</td>
             <td class="num">${money0(p.party_day)}</td><td class="num">${money0(p.d30)}</td><td class="num">${money0(p.d90)}</td><td class="num"><b>${money0(p.all)}</b></td></tr>`).join('') || `<tr><td colspan="10" class="empty">No parties in this range.</td></tr>`}</tbody></table></div>

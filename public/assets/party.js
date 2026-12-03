@@ -56,7 +56,7 @@
         <div class="item"><span class="muted">Package</span><b>${esc(party.packageName)}</b></div>
         <div class="item"><span class="muted">Kids planned</span><b>${party.expectedGuests}</b></div>
         <div class="item"><span class="muted">Payment</span><span>${chip(party.paymentStatus)} <b style="margin-left:6px">${money(party.paidCents)}</b> <span class="muted">of ${money(party.totalCents)}</span></span></div>
-        ${party.status === 'confirmed' && party.totalCents > party.paidCents ? `<div class="item"><span class="muted">Balance due</span><span><b>${money(party.totalCents - party.paidCents)}</b> <button class="btn sm" id="payBalance" style="margin-left:8px">Pay balance now</button></span></div>` : ''}
+        ${['confirmed', 'completed'].includes(party.status) && ['unpaid', 'deposit_paid'].includes(party.paymentStatus) && party.totalCents > party.paidCents ? `<div class="item"><span class="muted">Balance due</span><span><b>${money(party.totalCents - party.paidCents)}</b> <button class="btn sm" id="payBalance" style="margin-left:8px">Pay online now</button></span></div>` : ''}
         ${party.rsvpDeadline ? `<div class="item"><span class="muted">RSVP by</span><b>${fmtDate(party.rsvpDeadline)}</b></div>` : ''}
         ${party.storePhone ? `<div class="item"><span class="muted">Store phone</span><a href="tel:${esc(party.storePhone)}">${esc(party.storePhone)}</a></div>` : ''}
       </div>`;

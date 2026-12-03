@@ -1,4 +1,4 @@
-// Tests for: store-local dates, in-store payments, balance payments, month availability,
+// Tests for: store-local dates, staff bookings, store isolation, message history, balance payments, month availability,
 // password reset, asset versioning.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -72,19 +72,71 @@ test('month availability (4 queries) matches day-by-day computation', async () =
   }
 });
 
-test('in-store payments: staff deposit, record balance, reject overpayment', async () => {
+test('staff bookings start unpaid and are paid online, also after the party', async (t) => {
+  const config = require('../src/config');
+  const mode = config.payments.mode;
+  config.payments.mode = 'mock';
+  t.after(() => { config.payments.mode = mode; });
   const ids = await makeStore();
   const date = u.addDays(u.nowInTz(ids.tz).date, 7);
-  const r = await bookings.create({ ...base(ids, date), paymentStatus: 'deposit' }, { staffUser: staff });
-  let b = await db.one('SELECT paid_cents, payment_status FROM bookings WHERE id=?', [r.bookingId]);
-  assert.deepStrictEqual([b.paid_cents, b.payment_status], [10000, 'deposit_paid']);
-  await assert.rejects(bookings.recordInStorePayment(r.bookingId, 25000, staff), (e) => e.status === 400);
-  await bookings.recordInStorePayment(r.bookingId, 20000, staff);
-  b = await db.one('SELECT paid_cents, payment_status FROM bookings WHERE id=?', [r.bookingId]);
-  assert.deepStrictEqual([b.paid_cents, b.payment_status], [30000, 'paid']);
-  const full = await bookings.create({ ...base(ids, date, '15:00'), paymentStatus: 'paid' }, { staffUser: staff });
-  b = await db.one('SELECT paid_cents, payment_status FROM bookings WHERE id=?', [full.bookingId]);
-  assert.deepStrictEqual([b.paid_cents, b.payment_status], [30000, 'paid']);
+  // an old client asking for "paid in store" no longer records a payment
+  const r = await bookings.create({ ...base(ids, date), paymentStatus: 'paid' }, { staffUser: staff });
+  let bk = await bookings.byManageToken(r.manageToken);
+  assert.deepStrictEqual([bk.status, bk.paid_cents, bk.payment_status], ['confirmed', 0, 'unpaid']);
+  await new Promise((ok) => setTimeout(ok, 500));
+  const body = (await db.one("SELECT body FROM messages WHERE booking_id=? AND purpose='confirmation' AND channel='email'", [r.bookingId])).body;
+  assert.match(body, /Still to pay: \$300.*party\.html\?b=/);
+  await db.query("UPDATE bookings SET status='completed' WHERE id=?", [r.bookingId]);
+  bk = await bookings.byManageToken(r.manageToken);
+  const pay = await payments.startCheckout(bk);
+  await payments.completeMock(bk, new URL(pay.url).searchParams.get('p'));
+  bk = await bookings.byManageToken(r.manageToken);
+  assert.deepStrictEqual([bk.status, bk.paid_cents, bk.payment_status], ['completed', 30000, 'paid']);
+});
+
+test('HTTP: a store login only reaches its own parties; message history can be deleted', async () => {
+  const mine = await makeStore(), other = await makeStore();
+  const date = u.addDays(u.nowInTz(mine.tz).date, 9);
+  const a = await bookings.create(base(mine, date), { staffUser: staff });
+  const b = await bookings.create(base(other, date), { staffUser: staff });
+  const email = `owner-${Date.now()}@example.test`;
+  const [usr] = await db.pool.query("INSERT INTO users (email, name, password_hash, role) VALUES (?, 'Owner', ?, 'store_user')", [email, await bcrypt.hash('owner-password-1', 4)]);
+  users.push(usr.insertId);
+  await db.query('INSERT INTO user_stores (user_id, store_id) VALUES (?,?)', [usr.insertId, mine.storeId]);
+  await new Promise((ok) => setTimeout(ok, 800)); // confirmation messages
+  const app = createApp();
+  const server = app.listen(0);
+  const url = `http://127.0.0.1:${server.address().port}/api`;
+  let cookie = '';
+  const call = (method, p, body) => fetch(url + p, { method, headers: { 'Content-Type': 'application/json', cookie }, body: method === 'GET' ? undefined : JSON.stringify(body || {}) });
+  const msgs = async (id) => Number((await db.one('SELECT COUNT(*) AS n FROM messages WHERE booking_id=?', [id])).n);
+  try {
+    assert.strictEqual((await call('DELETE', `/admin/bookings/${a.bookingId}/messages`)).status, 401);
+    const login = await call('POST', '/auth/login', { email, password: 'owner-password-1' });
+    cookie = login.headers.get('set-cookie').split(';')[0];
+    const theirs = `/admin/bookings/${b.bookingId}`;
+    for (const [m, p, body] of [['GET', theirs], ['PATCH', theirs, { staff_notes: 'x' }], ['POST', theirs + '/cancel'], ['POST', theirs + '/reschedule', { date, start: '15:00' }], ['DELETE', theirs + '/messages'], ['GET', '/admin/stores/' + other.storeId]]) {
+      assert.strictEqual((await call(m, p, body)).status, 403, m + ' ' + p);
+    }
+    const list = await (await call('GET', `/admin/bookings?status=all&from=${date}&to=${date}`)).json();
+    assert.deepStrictEqual(list.map((x) => x.id), [a.bookingId]);
+    assert.ok(await msgs(b.bookingId) > 0);
+
+    const own = `/admin/bookings/${a.bookingId}`;
+    assert.ok((await (await call('GET', own)).json()).messages.length > 0);
+    const [job] = await db.pool.query("INSERT INTO jobs (type, payload, run_after) VALUES ('notify.reminder', ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR))", [JSON.stringify({ bookingId: a.bookingId })]);
+    assert.strictEqual((await call('DELETE', own + '/messages')).status, 409, 'not while messages are waiting to go out');
+    await db.query('DELETE FROM jobs WHERE id=?', [job.insertId]);
+    assert.strictEqual((await call('DELETE', own + '/messages')).status, 200);
+    assert.strictEqual(await msgs(a.bookingId), 0);
+    assert.ok(await msgs(b.bookingId) > 0, 'other parties keep theirs');
+    assert.strictEqual((await call('POST', own + '/payments', { amount_cents: 100 })).status, 404, 'in-store payments are gone');
+    for (const p of ['privacy', 'terms']) assert.strictEqual((await fetch(url.replace('/api', `/${p}.html`))).status, 200);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await app.locals.sessionStore.close();
+  }
 });
 
 test('online balance payment after deposit (mock provider)', async (t) => {

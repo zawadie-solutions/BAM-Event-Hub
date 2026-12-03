@@ -366,9 +366,7 @@ r.get('/admin/bookings/:id', async (req, res) => {
      FROM guests g LEFT JOIN contacts c ON c.id=g.contact_id WHERE g.booking_id=? ORDER BY g.child_name`, [b.id]);
   res.json({
     booking: b, counts: await rsvp.counts(b.id), guests,
-    payments: await db.query('SELECT provider, provider_ref, amount_cents, refunded_cents, status, created_at FROM payments WHERE booking_id=? ORDER BY id', [b.id]),
     messages: await db.query('SELECT channel, purpose, recipient, subject, status, error, created_at, sent_at FROM messages WHERE booking_id=? ORDER BY id DESC LIMIT 100', [b.id]),
-    history: await db.query('SELECT actor, action, details, created_at FROM audit_log WHERE entity=\'booking\' AND entity_id=? ORDER BY id DESC LIMIT 50', [String(b.id)]),
     partyLink: `${config.baseUrl}/party.html?b=${b0.manage_token}`,
     shareLink: b0.share_token ? `${config.baseUrl}/rsvp.html?p=${b0.share_token}` : null,
   });
@@ -384,18 +382,23 @@ r.patch('/admin/bookings/:id', async (req, res) => {
   const b = await bookingForUser(req);
   const f = {};
   if (req.body.staff_notes !== undefined) f.staff_notes = u.str(req.body.staff_notes, { max: 4000 });
-  if (req.body.attended_count !== undefined) f.attended_count = req.body.attended_count === null || req.body.attended_count === '' ? null : u.int(req.body.attended_count, { min: 0, max: 500, name: 'Attendance' });
   if (!Object.keys(f).length) throw new u.HttpError(400, 'Nothing to update');
   await db.pool.query('UPDATE bookings SET ? WHERE id=?', [f, b.id]);
   await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'booking.updated', entity: 'booking', entityId: b.id, details: f });
   res.json({ ok: true });
 });
 
-// Record money taken at the store counter (deposit balance, cash, card terminal).
-r.post('/admin/bookings/:id/payments', async (req, res) => {
+// Clear the party's message list. Waits while messages are still going out, because the list is also
+// what stops a retried job from sending the same message twice.
+r.delete('/admin/bookings/:id/messages', async (req, res) => {
   const b = await bookingForUser(req);
-  const amount = u.int(req.body.amount_cents, { min: 1, max: 10_000_000, name: 'Amount' });
-  res.status(201).json(await bookings.recordInStorePayment(b.id, amount, req.user));
+  const busy = await db.one(
+    `SELECT id FROM jobs WHERE type LIKE 'notify.%' AND status IN ('pending','running')
+       AND (JSON_EXTRACT(payload,'$.bookingId')=? OR JSON_EXTRACT(payload,'$.guestId') IN (SELECT id FROM guests WHERE booking_id=?)) LIMIT 1`, [b.id, b.id]);
+  if (busy) throw new u.HttpError(409, 'Messages for this party are still being sent. Please try again later.');
+  const [del] = await db.pool.query('DELETE FROM messages WHERE booking_id=?', [b.id]);
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'messages.deleted', entity: 'booking', entityId: b.id, details: { count: del.affectedRows } });
+  res.json({ deleted: del.affectedRows });
 });
 
 r.post('/admin/bookings/:id/cancel', async (req, res) => {
@@ -460,7 +463,6 @@ async function summary(req) {
        SUM(b.status='completed') AS completed,
        SUM(b.status='cancelled') AS cancelled,
        COALESCE(SUM(IF(b.status IN ('confirmed','completed'), b.paid_cents, 0)),0) AS fees_cents,
-       COALESCE(SUM(IF(b.status IN ('confirmed','completed'), b.attended_count, 0)),0) AS attended,
        (SELECT COUNT(*) FROM guests g JOIN bookings bb ON bb.id=g.booking_id WHERE bb.store_id=s.id AND bb.status IN ('confirmed','completed') AND bb.party_date BETWEEN ? AND ?) AS invited,
        (SELECT COUNT(*) FROM guests g JOIN bookings bb ON bb.id=g.booking_id WHERE bb.store_id=s.id AND bb.status IN ('confirmed','completed') AND bb.party_date BETWEEN ? AND ? AND g.status IN ('accepted','declined')) AS responded,
        (SELECT COUNT(*) FROM guests g JOIN bookings bb ON bb.id=g.booking_id WHERE bb.store_id=s.id AND bb.status IN ('confirmed','completed') AND bb.party_date BETWEEN ? AND ? AND g.status='accepted') AS accepted,

@@ -13,9 +13,9 @@ function client() {
 }
 
 // Starts a payment for a booking: the deposit/full amount for a new booking (hold), or the
-// remaining balance for an already-confirmed party.
+// remaining balance of a confirmed party (also after the party, if something is still owed).
 async function startCheckout(booking) {
-  const isBalance = booking.status === 'confirmed';
+  const isBalance = ['confirmed', 'completed'].includes(booking.status);
   const amount = isBalance ? booking.total_cents - booking.paid_cents : booking.due_now_cents;
   if (amount <= 0) throw Object.assign(new Error('Nothing left to pay for this party'), { status: 409 });
   const label = isBalance ? 'Balance' : amount < booking.total_cents ? 'Deposit' : 'Full payment';

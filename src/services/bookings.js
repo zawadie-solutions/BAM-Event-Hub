@@ -93,15 +93,6 @@ async function create(input, { staffUser = null } = {}) {
     }, { ip: input._ip, userAgent: input._ua });
     await conn.query('UPDATE bookings SET organizer_contact_id=? WHERE id=?', [contactId, bookingId]);
 
-    // Staff bookings: money taken at the counter is recorded as a real in-store payment.
-    if (isStaff) {
-      const taken = input.paymentStatus === 'paid' ? price.total : input.paymentStatus === 'deposit' ? price.dueNow : 0;
-      if (taken > 0) {
-        await insertInStorePayment(conn, bookingId, taken);
-        await recomputePaid(conn, bookingId);
-      }
-    }
-
     await audit({ userId: staffUser?.id, actor: staffUser ? `user:${staffUser.id}` : 'organizer', action: isStaff ? 'booking.created_by_staff' : 'booking.hold_created', entity: 'booking', entityId: bookingId, details: { date, start: slot.start, store: store.id } }, conn);
 
     const jobIds = [];
@@ -122,12 +113,6 @@ async function afterConfirmJobs(conn, bookingId, organizerContactId) {
   return ids;
 }
 
-async function insertInStorePayment(conn, bookingId, amountCents) {
-  await conn.query(
-    "INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, status) VALUES (?, 'in_store', ?, ?, 'succeeded')",
-    [bookingId, 'in_store_' + u.token().slice(0, 20), amountCents]);
-}
-
 // Recalculate paid_cents / payment_status from the payments table (single source of truth).
 async function recomputePaid(conn, bookingId) {
   const [[b]] = await conn.query('SELECT total_cents, payment_status FROM bookings WHERE id=?', [bookingId]);
@@ -139,21 +124,6 @@ async function recomputePaid(conn, bookingId) {
   const status = paid >= b.total_cents ? 'paid' : paid > 0 ? (refunded ? 'partially_refunded' : 'deposit_paid') : (refunded ? 'refunded' : 'unpaid');
   await conn.query('UPDATE bookings SET paid_cents=?, payment_status=? WHERE id=?', [paid, status, bookingId]);
   return { paid, status, balance: Math.max(0, b.total_cents - paid) };
-}
-
-// Staff records a balance/deposit paid at the store counter.
-async function recordInStorePayment(bookingId, amountCents, user) {
-  return db.tx(async (conn) => {
-    const [[b]] = await conn.query('SELECT * FROM bookings WHERE id=? FOR UPDATE', [bookingId]);
-    if (!b) throw new u.HttpError(404, 'Booking not found');
-    if (!['confirmed', 'completed'].includes(b.status)) throw new u.HttpError(400, 'Payments can only be recorded for confirmed parties');
-    const balance = b.total_cents - b.paid_cents;
-    if (amountCents < 1 || amountCents > balance) throw new u.HttpError(400, `Amount must be between $0.01 and the balance (${u.money(balance)})`);
-    await insertInStorePayment(conn, bookingId, amountCents);
-    const r = await recomputePaid(conn, bookingId);
-    await audit({ userId: user.id, actor: `user:${user.id}`, action: 'payment.recorded_in_store', entity: 'booking', entityId: bookingId, details: { amountCents } }, conn);
-    return r;
-  });
 }
 
 /**
@@ -302,4 +272,4 @@ async function byManageToken(tokenValue) {
      WHERE b.manage_token=?`, [tokenValue]);
 }
 
-module.exports = { create, markPaid, recordInStorePayment, recomputePaid, cancel, reschedule, expireHolds, completePast, dueForReminder, dueForThankYou, priceFor, byManageToken };
+module.exports = { create, markPaid, recomputePaid, cancel, reschedule, expireHolds, completePast, dueForReminder, dueForThankYou, priceFor, byManageToken };

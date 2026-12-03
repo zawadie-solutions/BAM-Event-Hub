@@ -26,7 +26,7 @@
         ${p.extra ? `<div class="line"><span>Additional kids × ${p.extra}</span><span>${money(p.extra * state.pkg.extra_guest_cents)}</span></div>` : ''}
         <div class="line total"><span>Party total</span><span>${money(p.total)}</span></div>
         ${p.dueNow < p.total ? `<div class="line" style="color:var(--primary);font-weight:700"><span>Deposit due today</span><span>${money(p.dueNow)}</span></div>
-          <div class="line muted" style="font-size:13px"><span>Balance due at the party</span><span>${money(p.total - p.dueNow)}</span></div>` : ''}`;
+          <div class="line muted" style="font-size:13px"><span>Balance, paid online later</span><span>${money(p.total - p.dueNow)}</span></div>` : ''}`;
     }
     const ready = state.pkg && state.slot;
     $('#checkout').disabled = !ready;

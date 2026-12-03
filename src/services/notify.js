@@ -20,6 +20,9 @@ const partyLink = (b) => `${config.baseUrl}/party.html?b=${b.manage_token}`;
 const shareLink = (b) => `${config.baseUrl}/rsvp.html?p=${b.share_token}`;
 const when = (b) => `${u.prettyDate(b.party_date)} at ${u.prettyTime(b.start_time)}`;
 
+// What the parent still owes. All payments are online, from the party page. 0 after a refund.
+const owed = (b) => (['unpaid', 'deposit_paid'].includes(b.payment_status) ? Math.max(0, b.total_cents - b.paid_cents) : 0);
+
 async function bookingConfirmed({ bookingId, channel }) {
   const b = await bookingRow(bookingId);
   if (!b || b.status !== 'confirmed' || !b.organizer_email) return;
@@ -29,6 +32,7 @@ async function bookingConfirmed({ bookingId, channel }) {
     `Where: ${b.store_name}${b.store_address ? ', ' + b.store_address : ''}`,
     `Package: ${b.package_name} · Booking ref ${b.reference}`,
     `Paid: ${u.money(b.paid_cents)} of ${u.money(b.total_cents)}`,
+    ...(owed(b) ? [`Still to pay: ${u.money(owed(b))}. Pay online from your party page: ${partyLink(b)}`] : []),
     'Next step: invite your guests. Forward your party RSVP link below to the parents (group chat, text or email). Each family taps it, says yes or no, and you get a message every time someone RSVPs.',
     `Party RSVP link to share: ${shareLink(b)}`,
   ];
@@ -40,7 +44,7 @@ async function bookingConfirmed({ bookingId, channel }) {
   });
   if (b.organizer_phone && channel !== 'email') {
     await msg.sendSms({ to: b.organizer_phone, bookingId: b.id, purpose: 'confirmation',
-      text: `${config.brandName}: ${b.child_name}'s party is confirmed for ${when(b)}. Share this RSVP link with your guests: ${shareLink(b)} Track RSVPs: ${partyLink(b)}` });
+      text: `${config.brandName}: ${b.child_name}'s party is confirmed for ${when(b)}. Share this RSVP link with your guests: ${shareLink(b)} Track RSVPs${owed(b) ? ` and pay the ${u.money(owed(b))} due` : ''}: ${partyLink(b)}` });
   }
 }
 
@@ -222,10 +226,11 @@ async function reminder({ bookingId, at }) {
     if (g.email) sends.push({ to: g.email, send: () => msg.sendEmail({ to: g.email, bookingId: b.id, guestId: g.id, purpose: 'reminder', subject: `Reminder: ${b.child_name}'s party`, text, html: msg.htmlEmail({ title: 'Party reminder 🎉', lines: [text] }) }) });
     else if (g.phone) sends.push({ to: g.phone, send: () => msg.sendSms({ to: g.phone, bookingId: b.id, guestId: g.id, purpose: 'reminder', text: `${text} Reply STOP to opt out.` }) });
   }
+  const due = owed(b) ? `Still to pay: ${u.money(owed(b))}. You can pay online from your party page.` : '';
   if (b.organizer_email) {
     sends.push({ to: b.organizer_email, send: () => msg.sendEmail({ to: b.organizer_email, bookingId: b.id, purpose: 'reminder', subject: `Your party is coming up: ${u.prettyDate(b.party_date)}`,
-      text: `${b.child_name}'s party is ${when(b)}. ${c.accepted} guests confirmed, ${c.pending} still waiting.\n${partyLink(b)}`,
-      html: msg.htmlEmail({ title: 'Your party is coming up!', lines: [`${when(b)} at ${b.store_name}`, `${c.accepted} guests confirmed, ${c.pending} still waiting.`], button: { label: 'View RSVPs', url: partyLink(b) } }) }) });
+      text: `${b.child_name}'s party is ${when(b)}. ${c.accepted} guests confirmed, ${c.pending} still waiting.${due ? `\n${due}` : ''}\n${partyLink(b)}`,
+      html: msg.htmlEmail({ title: 'Your party is coming up!', lines: [`${when(b)} at ${b.store_name}`, `${c.accepted} guests confirmed, ${c.pending} still waiting.`, ...(due ? [due] : [])], button: { label: due ? 'Open your party page' : 'View RSVPs', url: partyLink(b) } }) }) });
   }
   await sendToEach(b.id, 'reminder', sends, at);
   await db.query('UPDATE bookings SET reminder_sent_at=UTC_TIMESTAMP() WHERE id=?', [b.id]);

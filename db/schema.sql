@@ -186,7 +186,7 @@ CREATE TABLE IF NOT EXISTS bookings (
 CREATE TABLE IF NOT EXISTS payments (
   id                 BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   booking_id         BIGINT UNSIGNED NOT NULL,
-  provider           VARCHAR(30) NOT NULL,             -- stripe | mock | in_store
+  provider           VARCHAR(30) NOT NULL,             -- stripe | mock (older rows may say in_store)
   provider_ref       VARCHAR(255) NULL,                -- checkout session id
   provider_payment_id VARCHAR(255) NULL,               -- payment intent id
   amount_cents       INT UNSIGNED NOT NULL,

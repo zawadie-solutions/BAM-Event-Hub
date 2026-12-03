@@ -28,5 +28,10 @@
     "mysql2": "^3.26.0",
     "nodemailer": "^10.6.2",
     "stripe": "^23.2.0"
+  },
+  "overrides": {
+    "express-mysql-session": {
+      "mysql2": "$mysql2"
+    }
   }
 }

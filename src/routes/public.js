@@ -30,6 +30,8 @@ r.get('/stores/:id', async (req, res) => {
   res.json({
     id: s.id, name: s.name, address: s.address, phone: s.phone, timezone: s.timezone,
     partyMinutes: s.party_minutes, paymentMode: s.payment_mode, maxAdvanceDays: s.max_advance_days, packages,
+    // Online booking needs the store's own Stripe account to be connected and switched on.
+    onlineBooking: payments.storeReady(s) && payments.formConfigured(),
     currency: config.payments.currency, notices: NOTICES,
   });
 });
@@ -49,6 +51,9 @@ r.get('/stores/:id/slots', async (req, res) => {
 });
 
 r.post('/bookings', writeLimiter, async (req, res) => {
+  // Check before holding a slot: a store that can't take payments yet would strand the hold.
+  const store = await storeOr404(req.body.storeId);
+  if (!payments.storeReady(store) || !payments.formConfigured()) throw new u.HttpError(409, `${store.name} isn't taking online bookings yet. Please call the store to book a party.`);
   const result = await bookings.create({ ...req.body, _ip: req.ip, _ua: req.get('user-agent') });
   const b = await bookings.byManageToken(result.manageToken);
   const checkout = await payments.startCheckout(b);
@@ -125,6 +130,14 @@ r.post('/party/:token/pay', writeLimiter, async (req, res) => {
     throw new u.HttpError(409, 'This reservation has expired. Please choose a time again.');
   }
   res.json(await payments.startCheckout(b));
+});
+
+// Data for the embedded payment form (pay.html). The client secret is only given to the
+// holder of the party's private link and is never cached.
+r.get('/party/:token/checkout-form', async (req, res) => {
+  const b = await partyOr404(req.params.token);
+  res.set('Cache-Control', 'no-store');
+  res.json(await payments.checkoutForm(b));
 });
 
 // Local development only (refused unless PAYMENTS_MODE=mock and not production).

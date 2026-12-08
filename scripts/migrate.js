@@ -23,6 +23,11 @@ const config = require('../src/config');
       ['bookings', 'share_token', 'CHAR(43) NULL UNIQUE AFTER manage_token'],
       ['bookings', 'thankyou_sent_at', 'DATETIME NULL AFTER reminder_sent_at'],
       ['guests', 'via_link', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER attended'],
+      ['stores', 'stripe_account_id', 'VARCHAR(255) NULL AFTER payment_mode'],
+      ['stores', 'stripe_charges_enabled', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER stripe_account_id'],
+      ['stores', 'stripe_payouts_enabled', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER stripe_charges_enabled'],
+      ['stores', 'stripe_details_submitted', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER stripe_payouts_enabled'],
+      ['payments', 'stripe_account_id', 'VARCHAR(255) NULL AFTER provider_payment_id'],
     ];
     for (const [table, column, def] of addColumns) {
       const [[found]] = await c.query(

@@ -28,6 +28,11 @@ const PACKAGES = [
     for (const s of STORES) {
       const [ins] = await db.pool.query('INSERT INTO stores SET ?', [{ ...s, timezone: 'America/Chicago', party_minutes: 120, buffer_minutes: 30, slot_interval_min: 60, min_notice_hours: 48, payment_mode: 'deposit' }]);
       storeIds.push(ins.insertId);
+      // Local test mode: stores start with a pretend Stripe account so they can take bookings.
+      // With real Stripe, each store owner connects their own account from Store settings.
+      if (config.payments.mode === 'mock') {
+        await db.query('UPDATE stores SET stripe_account_id=?, stripe_charges_enabled=1, stripe_payouts_enabled=1, stripe_details_submitted=1 WHERE id=?', [`acct_mock_${ins.insertId}`, ins.insertId]);
+      }
       for (const p of PACKAGES) await db.pool.query('INSERT INTO packages SET ?', [{ ...p, store_id: ins.insertId }]);
       // Fri 3-8pm, Sat/Sun 10am-6pm
       const hours = [[5, '15:00', '20:00'], [6, '10:00', '18:00'], [0, '10:00', '18:00']];

@@ -1,4 +1,13 @@
-// Payments via Stripe Checkout (hosted page - card data never touches our server).
+// Payments via Stripe Connect + Stripe Checkout's embedded form
+// (Stripe's own frame on pay.html - card data never touches our server).
+//
+// BAM corporate's Stripe account is the platform. Each franchise store connects its OWN Stripe
+// account (the store owns its dashboard, payouts, refunds and disputes).
+// Every Checkout session is a direct charge on the store's account, so the parent's money goes
+// straight to the store. Corporate takes nothing from the payment: it invoices the stores separately.
+// Store accounts are created with Stripe's Accounts v2 API (full dashboard; Stripe bills the
+// store its card fees and carries the loss risk).
+//
 // Bookings are confirmed ONLY from the verified webhook, never from the browser redirect.
 const config = require('../config');
 const db = require('../db');
@@ -11,25 +20,112 @@ function client() {
   if (!stripe && config.payments.stripeSecretKey) stripe = require('stripe')(config.payments.stripeSecretKey);
   return stripe;
 }
+const err = (status, message) => Object.assign(new Error(message), { status });
+
+// ------------------------------------------------------------------ store accounts
+
+// A store can take online payments once Stripe has switched on charges for its account.
+function storeReady(store) {
+  return !!(store && store.stripe_account_id && Number(store.stripe_charges_enabled));
+}
+
+// Copies Stripe's view of a connected account onto the store row.
+async function saveAccountStatus(account) {
+  const [res] = await db.pool.query(
+    'UPDATE stores SET stripe_charges_enabled=?, stripe_payouts_enabled=?, stripe_details_submitted=? WHERE stripe_account_id=?',
+    [account.charges_enabled ? 1 : 0, account.payouts_enabled ? 1 : 0, account.details_submitted ? 1 : 0, account.id]);
+  return res.affectedRows;
+}
+
+// Asks Stripe for the store account's current status (after onboarding, or "Check again").
+async function refreshStore(storeId) {
+  const store = await db.one('SELECT id, stripe_account_id FROM stores WHERE id=?', [storeId]);
+  if (!store || !store.stripe_account_id || config.payments.mode === 'mock') return;
+  await saveAccountStatus(await client().accounts.retrieve(store.stripe_account_id));
+}
+
+// Returns the Stripe page where the store owner signs up (or finishes signing up) for payouts.
+// Creates the store's connected account the first time.
+async function onboardingLink(storeId) {
+  const store = await db.one('SELECT * FROM stores WHERE id=?', [storeId]);
+  if (!store) throw err(404, 'Store not found');
+  const settingsUrl = `${config.baseUrl}/admin/#/settings?store=${store.id}&payments=`;
+
+  if (config.payments.mode === 'mock') {
+    // Local development: pretend the owner finished Stripe's pages.
+    await db.query(
+      'UPDATE stores SET stripe_account_id=?, stripe_charges_enabled=1, stripe_payouts_enabled=1, stripe_details_submitted=1 WHERE id=?',
+      [store.stripe_account_id || `acct_mock_${store.id}`, store.id]);
+    return { url: settingsUrl + 'connected' };
+  }
+
+  const s = client();
+  if (!s) throw err(400, 'Stripe is not configured on the server (STRIPE_SECRET_KEY).');
+  let account = store.stripe_account_id;
+  if (!account) {
+    const created = await s.v2.core.accounts.create({
+      display_name: store.name,
+      contact_email: store.email || undefined,
+      dashboard: 'full',
+      identity: { country: config.payments.country },
+      configuration: { merchant: { capabilities: { card_payments: { requested: true } } } },
+      defaults: { responsibilities: { fees_collector: 'stripe', losses_collector: 'stripe' } },
+      metadata: { store_id: String(store.id) },
+    });
+    // Two clicks at once must not leave the store pointing at two accounts: first one wins.
+    const [res] = await db.pool.query('UPDATE stores SET stripe_account_id=? WHERE id=? AND stripe_account_id IS NULL', [created.id, store.id]);
+    account = res.affectedRows ? created.id : (await db.one('SELECT stripe_account_id FROM stores WHERE id=?', [store.id])).stripe_account_id;
+    if (res.affectedRows) await audit({ actor: 'system', action: 'payments.account_created', entity: 'store', entityId: store.id, details: { account } });
+  }
+  const link = await s.v2.core.accountLinks.create({
+    account,
+    use_case: {
+      type: 'account_onboarding',
+      account_onboarding: {
+        refresh_url: `${config.baseUrl}/api/admin/stores/${store.id}/payments/onboard`,
+        return_url: `${config.baseUrl}/api/admin/stores/${store.id}/payments/return`,
+      },
+    },
+  });
+  return { url: link.url };
+}
+
+// ------------------------------------------------------------------ checkout
+
+// The embedded form needs the publishable key in the browser.
+const formConfigured = () => config.payments.mode === 'mock' || !!config.payments.stripePublishableKey;
 
 // Starts a payment for a booking: the deposit/full amount for a new booking (hold), or the
 // remaining balance of a confirmed party (also after the party, if something is still owed).
 async function startCheckout(booking) {
   const isBalance = ['confirmed', 'completed'].includes(booking.status);
   const amount = isBalance ? booking.total_cents - booking.paid_cents : booking.due_now_cents;
-  if (amount <= 0) throw Object.assign(new Error('Nothing left to pay for this party'), { status: 409 });
+  if (amount <= 0) throw err(409, 'Nothing left to pay for this party');
   const label = isBalance ? 'Balance' : amount < booking.total_cents ? 'Deposit' : 'Full payment';
+
+  const store = await db.one('SELECT id, name, stripe_account_id, stripe_charges_enabled FROM stores WHERE id=?', [booking.store_id]);
+  if (!storeReady(store)) throw err(409, `${store ? store.name : 'This store'} can't take online payments right now. Please call the store.`);
+
+  if (!formConfigured()) throw err(409, "Online payment isn't set up yet. Please call the store.");
 
   if (config.payments.mode === 'mock') {
     const ref = `mock_${booking.reference}_${isBalance ? 'bal' + Date.now() : 'initial'}`;
     await db.query(
-      `INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, status) VALUES (?,?,?,?, 'pending')
-       ON DUPLICATE KEY UPDATE amount_cents=VALUES(amount_cents)`, [booking.id, 'mock', ref, amount]);
+      `INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, stripe_account_id, status) VALUES (?,?,?,?,?, 'pending')
+       ON DUPLICATE KEY UPDATE amount_cents=VALUES(amount_cents), stripe_account_id=VALUES(stripe_account_id)`,
+      [booking.id, 'mock', ref, amount, store.stripe_account_id]);
     return { url: `${config.baseUrl}/pay-mock.html?b=${booking.manage_token}&p=${encodeURIComponent(ref)}` };
   }
   const s = client();
+  const metadata = { booking_id: String(booking.id), reference: booking.reference, store_id: String(store.id) };
   const session = await s.checkout.sessions.create({
+    ui_mode: 'form',
     mode: 'payment',
+    billing_address_collection: 'auto',
+    phone_number_collection: { enabled: false },
+    automatic_tax: { enabled: false },
+    submit_type: 'auto',
+    integration_identifier: 'custom_embedded_web_0002',
     client_reference_id: String(booking.id),
     customer_email: booking.organizer_email || undefined,
     line_items: [{
@@ -43,28 +139,49 @@ async function startCheckout(booking) {
         },
       },
     }],
-    metadata: { booking_id: String(booking.id), reference: booking.reference, kind: isBalance ? 'balance' : 'initial' },
-    payment_intent_data: { metadata: { booking_id: String(booking.id), reference: booking.reference } },
+    metadata: { ...metadata, kind: isBalance ? 'balance' : 'initial' },
+    payment_intent_data: { metadata },
     // Stripe requires >= 30 min; the slot hold is longer (BOOKING_HOLD_MINUTES) so payment can't outlive the hold.
     expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
-    success_url: `${config.baseUrl}/party.html?b=${booking.manage_token}&paid=1`,
-    cancel_url: isBalance ? `${config.baseUrl}/party.html?b=${booking.manage_token}` : `${config.baseUrl}/book.html?store=${booking.store_id}&cancelled=1`,
-  });
+    return_url: `${config.baseUrl}/party.html?b=${booking.manage_token}&paid=1`,
+  }, { stripeAccount: store.stripe_account_id }); // direct charge: the money lands in the store's account
   await db.query(
-    "INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, status) VALUES (?, 'stripe', ?, ?, 'pending')",
-    [booking.id, session.id, amount]
+    "INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, stripe_account_id, status) VALUES (?, 'stripe', ?, ?, ?, 'pending')",
+    [booking.id, session.id, amount, store.stripe_account_id]
   );
   if (!isBalance) await db.query("UPDATE bookings SET status=IF(status='hold','pending_payment',status), payment_status='pending' WHERE id=?", [booking.id]);
-  return { url: session.url };
+  return { url: `${config.baseUrl}/pay.html?b=${booking.manage_token}` };
 }
 
+// What pay.html needs to show the form for the booking's latest unpaid checkout.
+async function checkoutForm(booking) {
+  const p = await db.one("SELECT provider_ref, amount_cents, stripe_account_id FROM payments WHERE booking_id=? AND provider='stripe' AND status='pending' ORDER BY id DESC LIMIT 1", [booking.id]);
+  if (!p || !p.stripe_account_id || !formConfigured()) throw err(404, 'There is no payment waiting for this party.');
+  const session = await client().checkout.sessions.retrieve(p.provider_ref, {}, { stripeAccount: p.stripe_account_id });
+  if (session.status !== 'open') throw err(409, 'This payment page has expired or is already paid. Go back to your party page.');
+  return {
+    clientSecret: session.client_secret,
+    publishableKey: config.payments.stripePublishableKey,
+    stripeAccount: p.stripe_account_id,
+    amountCents: p.amount_cents,
+    isBalance: ['confirmed', 'completed'].includes(booking.status),
+    storeId: booking.store_id,
+  };
+}
+
+// ------------------------------------------------------------------ webhooks
+
+// Two Stripe endpoints share this handler:
+//   /api/webhooks/stripe          events on the platform account (payments made before Connect)
+//   /api/webhooks/stripe-connect  events on the stores' connected accounts (event.account is set)
 // Verify signature, store event once (idempotent), apply quickly, ack.
-async function handleStripeWebhook(rawBody, signature) {
+async function handleStripeWebhook(rawBody, signature, { connect = false } = {}) {
   const s = client();
-  if (!s || !config.payments.stripeWebhookSecret) throw Object.assign(new Error('Stripe not configured'), { status: 503 });
+  const secret = connect ? config.payments.stripeConnectWebhookSecret : config.payments.stripeWebhookSecret;
+  if (!s || !secret) throw err(503, 'Stripe not configured');
   let event;
-  try { event = s.webhooks.constructEvent(rawBody, signature, config.payments.stripeWebhookSecret); }
-  catch (err) { throw Object.assign(new Error('Invalid signature'), { status: 400 }); }
+  try { event = s.webhooks.constructEvent(rawBody, signature, secret); }
+  catch (_) { throw err(400, 'Invalid signature'); }
 
   const [ins] = await db.pool.query(
     'INSERT IGNORE INTO webhook_events (provider, event_id, event_type, payload) VALUES (?,?,?,?)',
@@ -74,14 +191,17 @@ async function handleStripeWebhook(rawBody, signature) {
 
   try {
     const obj = event.data.object;
+    const account = event.account || null; // the store's connected account, or null for the platform
     if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
       if (obj.payment_status === 'paid') {
-        // Only confirm for a checkout this app created, paid in full in the right currency.
+        // Only confirm for a checkout this app created, paid in full, in the right currency,
+        // into the store account the checkout was created on.
         const bookingId = Number(obj.metadata?.booking_id) || 0;
-        const expected = await db.one("SELECT amount_cents FROM payments WHERE provider='stripe' AND provider_ref=? AND booking_id=?", [obj.id, bookingId]);
+        const expected = await db.one("SELECT amount_cents, stripe_account_id FROM payments WHERE provider='stripe' AND provider_ref=? AND booking_id=?", [obj.id, bookingId]);
         const problem = !expected ? 'unknown checkout session'
-          : obj.amount_total < expected.amount_cents ? `paid ${obj.amount_total} but ${expected.amount_cents} was due`
-            : String(obj.currency).toLowerCase() !== config.payments.currency ? `wrong currency ${obj.currency}` : null;
+          : (expected.stripe_account_id || null) !== account ? `paid into Stripe account ${account || 'BAM corporate'}, not the store's account`
+            : obj.amount_total < expected.amount_cents ? `paid ${obj.amount_total} but ${expected.amount_cents} was due`
+              : String(obj.currency).toLowerCase() !== config.payments.currency ? `wrong currency ${obj.currency}` : null;
         if (problem) {
           await db.query('UPDATE webhook_events SET processed_at=UTC_TIMESTAMP(), error=? WHERE provider=? AND event_id=?', [`Not confirmed: ${problem}`, 'stripe', event.id]);
           await audit({ actor: 'webhook', action: 'payment.rejected', entity: 'booking', entityId: bookingId || null, details: { session: obj.id, problem } });
@@ -92,7 +212,7 @@ async function handleStripeWebhook(rawBody, signature) {
           return { ok: false, problem };
         }
         await bookings.markPaid({
-          bookingId: Number(obj.metadata.booking_id), provider: 'stripe', providerRef: obj.id,
+          bookingId, provider: 'stripe', providerRef: obj.id,
           providerPaymentId: obj.payment_intent, amountCents: obj.amount_total,
         });
       }
@@ -100,8 +220,9 @@ async function handleStripeWebhook(rawBody, signature) {
       await db.query("UPDATE payments SET status=IF(?='checkout.session.expired','expired','failed') WHERE provider='stripe' AND provider_ref=?", [event.type, obj.id]);
       await db.query("UPDATE bookings SET payment_status='failed' WHERE id=? AND status IN ('hold','pending_payment')", [Number(obj.metadata?.booking_id) || 0]);
     } else if (event.type === 'charge.refunded') {
+      // Store owners refund from their own Stripe dashboard; this keeps the party's balance right.
       const pay = await db.one("SELECT * FROM payments WHERE provider='stripe' AND provider_payment_id=?", [obj.payment_intent]);
-      if (pay) {
+      if (pay && (pay.stripe_account_id || null) === account) {
         const status = obj.amount_refunded >= obj.amount ? 'refunded' : 'partially_refunded';
         await db.tx(async (conn) => {
           await conn.query('UPDATE payments SET refunded_cents=?, status=? WHERE id=?', [obj.amount_refunded, status, pay.id]);
@@ -109,20 +230,28 @@ async function handleStripeWebhook(rawBody, signature) {
         });
         await audit({ actor: 'webhook', action: 'payment.refunded', entity: 'booking', entityId: pay.booking_id, details: { refunded: obj.amount_refunded } });
       }
+    } else if (event.type === 'account.updated') {
+      // The store finished (or changed) its Stripe details, or Stripe paused its payments.
+      const n = await saveAccountStatus(obj);
+      if (n) await audit({ actor: 'webhook', action: 'payments.account_updated', entity: 'store', entityId: obj.metadata?.store_id || null, details: { account: obj.id, charges: !!obj.charges_enabled, payouts: !!obj.payouts_enabled } });
+    } else if (event.type === 'account.application.deauthorized' && account) {
+      // The store owner disconnected BAM from their Stripe account: stop taking payments for them.
+      await db.query('UPDATE stores SET stripe_charges_enabled=0, stripe_payouts_enabled=0 WHERE stripe_account_id=?', [account]);
+      await audit({ actor: 'webhook', action: 'payments.account_disconnected', entity: 'store', details: { account } });
     }
     await db.query('UPDATE webhook_events SET processed_at=UTC_TIMESTAMP() WHERE provider=? AND event_id=?', ['stripe', event.id]);
-  } catch (err) {
-    await db.query('UPDATE webhook_events SET error=? WHERE provider=? AND event_id=?', [String(err.message).slice(0, 500), 'stripe', event.id]);
-    throw err; // 500 => Stripe retries; the event row lets us reconcile
+  } catch (e) {
+    await db.query('UPDATE webhook_events SET error=? WHERE provider=? AND event_id=?', [String(e.message).slice(0, 500), 'stripe', event.id]);
+    throw e; // 500 => Stripe retries; the event row lets us reconcile
   }
   return { ok: true };
 }
 
 // Local development only: simulates a successful payment.
 async function completeMock(booking, ref) {
-  if (config.payments.mode !== 'mock' || config.isProd) throw Object.assign(new Error('Mock payments disabled'), { status: 403 });
+  if (config.payments.mode !== 'mock' || config.isProd) throw err(403, 'Mock payments disabled');
   const p = await db.one("SELECT * FROM payments WHERE booking_id=? AND provider='mock' AND provider_ref=?", [booking.id, String(ref || '')]);
-  if (!p) throw Object.assign(new Error('Payment not found'), { status: 404 });
+  if (!p) throw err(404, 'Payment not found');
   return bookings.markPaid({ bookingId: booking.id, provider: 'mock', providerRef: p.provider_ref, providerPaymentId: null, amountCents: p.amount_cents });
 }
 
@@ -131,4 +260,4 @@ async function mockPayment(booking, ref) {
   return db.one("SELECT provider_ref, amount_cents, status FROM payments WHERE booking_id=? AND provider='mock' AND provider_ref=?", [booking.id, String(ref || '')]);
 }
 
-module.exports = { startCheckout, handleStripeWebhook, completeMock, mockPayment };
+module.exports = { startCheckout, handleStripeWebhook, completeMock, mockPayment, storeReady, formConfigured, checkoutForm, onboardingLink, refreshStore };

@@ -33,8 +33,14 @@ const config = {
   payments: {
     // 'stripe' in staging/production; 'mock' only for local development.
     mode: env.PAYMENTS_MODE || (env.STRIPE_SECRET_KEY ? 'stripe' : 'mock'),
+    // Country of the stores' Stripe accounts (two-letter code).
+    country: (env.STRIPE_COUNTRY || 'us').toLowerCase(),
     stripeSecretKey: env.STRIPE_SECRET_KEY || '',
+    stripePublishableKey: env.STRIPE_PUBLISHABLE_KEY || '',
     stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET || '',
+    // Signing secret of the Connect endpoint ("events on connected accounts"): the stores' own
+    // payments, refunds and account updates arrive there.
+    stripeConnectWebhookSecret: env.STRIPE_CONNECT_WEBHOOK_SECRET || '',
     currency: (env.CURRENCY || 'usd').toLowerCase(),
   },
 

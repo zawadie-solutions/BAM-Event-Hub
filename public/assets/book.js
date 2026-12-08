@@ -149,6 +149,12 @@
       document.title = `Book a Party · ${state.store.name}`;
       $('#storeName').textContent = `Book a party at ${state.store.name}`;
       $('#storeAddr').textContent = state.store.address || '';
+      if (!state.store.onlineBooking) {
+        // The store hasn't connected its Stripe account yet, so it can't take payments online.
+        document.querySelector('.split').innerHTML = `<div class="notice warn"><b>Online booking at ${esc(state.store.name)} isn't open yet.</b>
+          ${state.store.phone ? `Please call the store at <a href="tel:${esc(state.store.phone)}">${esc(state.store.phone)}</a> to book a party.` : 'Please contact the store to book a party.'}</div>`;
+        return;
+      }
       $('#rewardsText').textContent = state.store.notices.rewards;
       $('#marketingText').textContent = state.store.notices.marketing;
       if (state.store.packages.length === 1) { state.pkg = state.store.packages[0]; state.guests = state.pkg.included_guests; $('#guests').value = state.guests; }

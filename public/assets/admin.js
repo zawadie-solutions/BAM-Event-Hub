@@ -380,7 +380,7 @@
       </form></div>
       <div class="grid grid-4">
         ${kpi('Parties booked', tot.parties || 0, `${tot.completed || 0} completed · ${tot.cancelled || 0} cancelled`, '🎈', 'var(--yellow-50)')}
-        ${kpi('Party fees collected', money0(tot.fees_cents), 'Booking payments only', '💳', 'var(--green-50)')}
+        ${kpi('Party fees collected', money0(tot.fees_cents), 'Paid to the stores', '💳', 'var(--green-50)')}
         ${kpi('RSVP response rate', pct(tot.responded, tot.invited), `${tot.accepted || 0} yes of ${tot.invited || 0} invited`, '✉️', 'var(--amber-50)')}
         ${kpi('Rewards opt-ins', tot.rewards_opt_ins || 0, `${pct(tot.rewards_opt_ins, tot.contacts)} of ${tot.contacts || 0} contacts collected`, '⭐', 'var(--purple-50)')}
       </div>
@@ -405,7 +405,7 @@
             <dt>Families</dt><dd>Parents whose details we have: the host and everyone who replied to the invitation.</dd>
             <dt>Joined rewards</dt><dd>How many of them ticked the box to join BAM Rewards.</dd>
             <dt>In OneShop</dt><dd>How many of those are now linked to a customer in OneShop. We can only see purchases for these families.</dd>
-            <dt>Party fees</dt><dd>What was paid for the party itself.</dd>
+            <dt>Party fees</dt><dd>What was paid for the party itself, into the store's own Stripe account (less any refunds). Stripe's card fees come out of this.</dd>
             <dt>Spent party day</dt><dd>What the linked families bought in the store on the day of the party.</dd>
             <dt>In 30 days / In 90 days</dt><dd>What they bought from the party day up to 30 or 90 days later. Each figure includes the one before it, so don't add them together.</dd>
             <dt>Total so far</dt><dd>Everything they have bought since the party day, with no time limit.</dd>
@@ -428,12 +428,15 @@
     if (!sid) { $('#view').innerHTML = '<div class="empty card">No stores assigned.</div>'; return; }
     const s = await api('/admin/stores/' + sid);
     const params = new URLSearchParams(location.hash.split('?')[1] || '');
-    if (params.get('google') || params.get('created')) history.replaceState(null, '', '#/settings');
+    if (params.get('google') || params.get('created') || params.get('payments')) history.replaceState(null, '', '#/settings');
     const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
     const hours = Object.fromEntries(s.hours.map((h) => [h.weekday, h]));
     $('#view').innerHTML = `
       ${params.get('google') === 'connected' ? '<div class="notice ok" style="margin-bottom:16px">Google Calendar connected.</div>' : ''}
       ${params.get('google') === 'error' ? `<div class="notice error" style="margin-bottom:16px"><b>Google Calendar was not connected.</b> ${esc(params.get('msg') || 'Please try again.')}</div>` : ''}
+      ${params.get('payments') === 'connected' ? '<div class="notice ok" style="margin-bottom:16px"><b>Stripe payouts are connected.</b> Parents can book and pay online, and their payments go to this store\'s Stripe account.</div>' : ''}
+      ${params.get('payments') === 'pending' ? '<div class="notice warn" style="margin-bottom:16px"><b>Stripe isn\'t finished yet.</b> Stripe may still be checking the details, or something is missing. See Payouts below.</div>' : ''}
+      ${params.get('payments') === 'error' ? `<div class="notice error" style="margin-bottom:16px"><b>Stripe payouts were not set up.</b> ${esc(params.get('msg') || 'Please try again.')}</div>` : ''}
       ${params.get('created') ? `<div class="notice ok" style="margin-bottom:16px"><b>${esc(s.name)} was added.</b> Check its party hours, add packages, then tick "Store is taking online bookings" and save to show it to parents.</div>` : ''}
       ${!$('#storeSel').value && stores.length > 1 ? `<div class="notice" style="margin-bottom:16px">Showing <b>${esc(s.name)}</b>. Pick a store at the top right to edit another.</div>` : ''}
       ${isCorp() ? `<div class="row between" style="margin-bottom:16px"><span class="muted" style="font-size:14px">Editing <b style="color:var(--text)">${esc(s.name)}</b>${s.is_active ? '' : ' <span class="chip amber">Hidden from parents</span>'}</span><button class="btn secondary sm" id="storeAdd">+ Add a store</button></div>
@@ -490,6 +493,7 @@
                  <div class="row"><button class="btn ghost sm" id="gSync">Sync busy times now</button><button class="btn danger sm" id="gDisc">Disconnect</button></div>`
               : '<p class="muted" style="font-size:14px">Connect the store\'s Google Calendar so confirmed parties appear there automatically and busy times block bookings.</p><button class="btn" id="gConn">Connect Google Calendar</button>'}
           </div>
+          ${payoutsCard(s)}
         </div>
       </div>
       <section class="card stack-sm" style="margin-top:16px">
@@ -543,6 +547,13 @@
       }).catch(() => {});
       $('#calSave').onclick = async () => { await api(`/admin/stores/${sid}/google/calendar`, { method: 'PUT', body: { calendarId: $('#calSel').value } }); toast('Calendar saved'); };
     }
+    const pay = (path) => api(`/admin/stores/${sid}/payments/${path}`, { method: 'POST', body: {} });
+    if ($('#payConn')) $('#payConn').onclick = async (e) => { busy(e.currentTarget, true, 'Opening Stripe…'); try { location.href = (await pay('connect')).url; } catch (er) { toast(er.message, 'error'); busy(e.currentTarget, false); } };
+    if ($('#payCheck')) $('#payCheck').onclick = async (e) => { busy(e.currentTarget, true); try { const r = await pay('refresh'); toast(r.ready ? 'Payments are switched on' : 'Stripe has not switched on payments yet'); settings(); } catch (er) { toast(er.message, 'error'); busy(e.currentTarget, false); } };
+    if ($('#payUnlink')) $('#payUnlink').onclick = async () => {
+      if (!confirm(`Unlink ${s.name}'s Stripe account? Parents won't be able to book online until a Stripe account is connected again. The Stripe account itself, and money already paid into it, stay with the store owner.`)) return;
+      try { await pay('unlink'); toast('Stripe account unlinked'); settings(); } catch (er) { toast(er.message, 'error'); }
+    };
     $('#pkgAdd').onclick = () => { $('#pkgs').insertAdjacentHTML('beforeend', pkgForm({ id: '', name: '', description: '', price_cents: 0, deposit_cents: 0, included_guests: 10, extra_guest_cents: 0, max_guests: 20, is_active: 1, sort_order: 0 })); };
     $('#pkgs').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -565,6 +576,27 @@
       catch (er) { toast(er.message, 'error'); }
     });
   }
+  // Stripe Connect: each franchise store is paid into its own Stripe account.
+  function payoutsCard(s) {
+    const mock = s.payments_mode === 'mock' ? '<div class="notice warn">Test mode: no real Stripe account is used.</div>' : '';
+    let body;
+    if (s.payments_ready) {
+      body = `<p><span class="chip green">Connected</span> Parents' payments go straight to this store's Stripe account.</p>
+        ${s.stripe_payouts_enabled ? '' : '<div class="notice warn">Stripe hasn\'t switched on payouts to the bank yet. Payments are kept in Stripe until it does. Check the account in Stripe.</div>'}
+        <p class="muted" style="font-size:13px">Refunds, payouts and disputes are handled in the store's own <a href="https://dashboard.stripe.com" target="_blank" rel="noopener">Stripe dashboard</a>. Refunds made there update the party here automatically.</p>
+        <div class="row"><button class="btn ghost sm" id="payCheck">Check status</button>${isCorp() ? '<button class="btn danger sm" id="payUnlink">Unlink</button>' : ''}</div>`;
+    } else if (s.stripe_account_id) {
+      body = `<p><span class="chip amber">Not finished</span> ${s.stripe_details_submitted ? 'Stripe is checking the details. This is usually quick but can take a day or two.' : 'The Stripe sign-up was started but not finished.'}</p>
+        <p class="muted" style="font-size:13px">Parents can't book online until Stripe switches on payments for this store.</p>
+        <div class="row"><button class="btn" id="payConn">${s.stripe_details_submitted ? 'Update details in Stripe' : 'Continue Stripe sign-up'}</button><button class="btn ghost sm" id="payCheck">Check again</button>${isCorp() ? '<button class="btn danger sm" id="payUnlink">Unlink</button>' : ''}</div>`;
+    } else {
+      body = `<p class="muted" style="font-size:14px">Connect this store's own Stripe account so parents' payments go straight to the store. <b>Parents can't book online until this is done.</b></p>
+        <p class="hint">The store owner should do this with the franchise's own business and bank details. It takes about 10 minutes on Stripe's pages.</p>
+        <button class="btn" id="payConn">Set up payouts with Stripe</button>`;
+    }
+    return `<div class="card stack-sm"><h2>Payouts (Stripe)</h2>${mock}${body}</div>`;
+  }
+
   function pkgForm(p) {
     const $d = (c) => (Number(c || 0) / 100).toFixed(2);
     return `<form class="card" style="background:var(--surface-2);box-shadow:none" data-id="${p.id}">
@@ -629,7 +661,9 @@
     $('#view').innerHTML = `
       <div class="grid grid-2" style="align-items:start">
         <section class="card"><h2 style="margin-bottom:8px">Services</h2><div class="list">
-          <div class="item"><span>Payments</span><span class="chip ${s.payments === 'stripe' ? 'green' : 'amber'}">${s.payments === 'stripe' ? 'Stripe' : 'Test mode (mock)'}</span></div>
+          <div class="item"><span>Payments</span><span class="chip ${s.payments === 'stripe' ? 'green' : 'amber'}">${s.payments === 'stripe' ? 'Stripe Connect' : 'Test mode (mock)'}</span></div>
+          ${s.payments === 'stripe' ? ok(s.publishableKey, 'Stripe publishable key (payment form)') : ''}
+          ${s.payments === 'stripe' ? ok(s.connectWebhook, 'Stripe store webhook (connected accounts)') : ''}
           ${ok(s.email, 'Email (' + (s.emailProvider === 'resend' ? 'Resend' : 'SMTP') + ')')}${ok(s.sms, 'SMS (Twilio)')}${ok(s.google, 'Google Calendar app')}
           <div class="item"><span>OneShop</span><span class="chip ${s.oneshop === 'live' ? 'green' : 'amber'}">${s.oneshop}</span></div>
         </div>
@@ -644,6 +678,9 @@
         </div></section>
         <section class="card"><h2 style="margin-bottom:8px">Store calendars</h2><div class="list">
           ${s.stores.map((x) => `<div class="item"><span>${esc(x.name)}</span>${x.gcal_connected_email ? `<span class="chip green">${esc(x.gcal_connected_email)}</span>` : '<span class="chip plain">Not connected</span>'}</div>`).join('')}
+        </div></section>
+        <section class="card"><h2 style="margin-bottom:8px">Store payouts (Stripe)</h2><div class="list">
+          ${s.stores.map((x) => `<div class="item"><span>${esc(x.name)}</span>${!x.stripe_linked ? '<span class="chip plain">Not connected</span>' : x.stripe_charges_enabled ? (x.stripe_payouts_enabled ? '<span class="chip green">Taking payments</span>' : '<span class="chip amber">Payouts off</span>') : '<span class="chip amber">Sign-up not finished</span>'}</div>`).join('')}
         </div></section>
         <section class="card"><h2 style="margin-bottom:8px">Background jobs (7 days)</h2><div class="list">
           ${s.jobs.map((j) => `<div class="item" style="font-size:13.5px"><span>${esc(j.type)}</span><span>${chip(j.status === 'done' ? 'paid' : j.status === 'failed' ? 'failed' : 'pending').replace(/Paid|Failed|Pending/, j.status)} <b>${j.n}</b></span></div>`).join('') || '<p class="muted">No jobs yet.</p>'}

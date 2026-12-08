@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Payment · BAM Events Hub</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:ital,wght@0,500;0,600;0,700;0,800;1,600;1,700;1,800&display=swap">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <!-- Must be loaded from Stripe, never copied or bundled (card security rules). -->
+  <script src="https://js.stripe.com/dahlia/stripe.js"></script>
+</head>
+<body>
+  <main class="narrow stack" style="padding-top:48px">
+    <div class="card stack">
+      <h2 id="title">Party payment</h2>
+      <div id="lines" class="muted">Loading secure payment form…</div>
+      <div id="error" class="notice error" hidden></div>
+      <div id="checkout-form"></div>
+      <a class="btn ghost block" id="cancel" href="/">Cancel</a>
+    </div>
+  </main>
+  <script src="/assets/common.js"></script>
+  <script src="/assets/pay.js"></script>
+</body>
+</html>

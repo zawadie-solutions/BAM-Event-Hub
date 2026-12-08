@@ -8,14 +8,17 @@ const payments = require('../services/payments');
 const r = express.Router();
 
 // Stripe needs the raw body for signature verification.
-r.post('/stripe', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res) => {
-  try {
-    const out = await payments.handleStripeWebhook(req.body, req.get('stripe-signature'));
-    res.json({ received: true, ...out });
-  } catch (err) {
-    res.status(err.status || 500).json({ error: err.status ? err.message : 'Processing failed' });
-  }
-});
+// /stripe: events on BAM's platform account. /stripe-connect: events on the stores' own accounts.
+for (const [path, connect] of [['/stripe', false], ['/stripe-connect', true]]) {
+  r.post(path, express.raw({ type: 'application/json', limit: '1mb' }), async (req, res) => {
+    try {
+      const out = await payments.handleStripeWebhook(req.body, req.get('stripe-signature'), { connect });
+      res.json({ received: true, ...out });
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.status ? err.message : 'Processing failed' });
+    }
+  });
+}
 
 // Twilio delivery status callbacks (signed with X-Twilio-Signature).
 function validTwilio(req) {

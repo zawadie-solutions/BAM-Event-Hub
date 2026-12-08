@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS stores (
   one_party_per_day  TINYINT(1) NOT NULL DEFAULT 1,   -- each party space hosts one party per day
   max_advance_days   SMALLINT UNSIGNED NOT NULL DEFAULT 120,
   payment_mode       ENUM('full','deposit') NOT NULL DEFAULT 'deposit',
+  -- Stripe Connect: each franchise store is paid into its own Stripe account (direct charges).
+  stripe_account_id        VARCHAR(255) NULL,
+  stripe_charges_enabled   TINYINT(1) NOT NULL DEFAULT 0,  -- Stripe lets the store take payments
+  stripe_payouts_enabled   TINYINT(1) NOT NULL DEFAULT 0,  -- Stripe pays out to the store's bank
+  stripe_details_submitted TINYINT(1) NOT NULL DEFAULT 0,  -- the owner finished Stripe's sign-up pages
   gcal_calendar_id   VARCHAR(255) NULL,
   gcal_refresh_token TEXT NULL,          -- encrypted with APP_SECRET
   gcal_connected_email VARCHAR(190) NULL,
@@ -189,6 +194,7 @@ CREATE TABLE IF NOT EXISTS payments (
   provider           VARCHAR(30) NOT NULL,             -- stripe | mock (older rows may say in_store)
   provider_ref       VARCHAR(255) NULL,                -- checkout session id
   provider_payment_id VARCHAR(255) NULL,               -- payment intent id
+  stripe_account_id  VARCHAR(255) NULL,                -- the store's connected account the money went to
   amount_cents       INT UNSIGNED NOT NULL,
   refunded_cents     INT UNSIGNED NOT NULL DEFAULT 0,
   status             ENUM('pending','succeeded','failed','refunded','partially_refunded','expired') NOT NULL DEFAULT 'pending',

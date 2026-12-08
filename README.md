@@ -2,14 +2,14 @@
 
 Multi-store birthday party platform: **scheduling (Google Calendar, 1–3 parties at once) → payment → text/email invitations → RSVP tracking → store dashboards → reports → OneShop revenue attribution.**
 
-Built to the Zawadie **Hostinger Build Stack Standard v1.0**: one Node.js (20/22 LTS) Express app, MySQL/MariaDB (InnoDB), static HTML/CSS/JS frontend (no build step), hPanel cron jobs for background work, no WebSockets (polling), Hostinger SMTP for email, Twilio REST for SMS, Stripe hosted checkout for payments.
+Built to the Zawadie **Hostinger Build Stack Standard v1.0**: one Node.js (20/22 LTS) Express app, MySQL/MariaDB (InnoDB), static HTML/CSS/JS frontend (no build step), hPanel cron jobs for background work, no WebSockets (polling), Hostinger SMTP for email, Twilio REST for SMS, Stripe Connect + hosted checkout for payments.
 
 ## Boss's requirements → where they live
 
 | Requirement | Implementation |
 |---|---|
 | Scheduling tool connected to the store's Google Calendar, availability, 1–3 simultaneous parties | `src/services/availability.js`, `bookings.js` (row-locked capacity checks), `gcal.js` (OAuth per store, event create/update/delete, busy-time sync). Admin → Settings. |
-| Payment platform | `src/services/payments.js` – Stripe Checkout + verified, idempotent webhooks. Deposit or full payment per store. |
+| Payment platform | `src/services/payments.js` – Stripe Connect: each franchise store connects its own Stripe account and parents' payments go straight to it (direct charges, no corporate fee). Stripe Checkout embedded form + verified, idempotent webhooks. Deposit or full payment per store. |
 | RSVP by text and/or email | `src/services/rsvp.js`, `notify.js` – unique link per guest family, invites by SMS and/or email. Guest page: `public/rsvp.html`. |
 | Notify on **every** RSVP + link to see who has / hasn't replied | `notify.rsvpReceived` sends email and/or text to the organizer with the running tally and a link to `public/party.html` (live counts, polled every 15 s). |
 | Store owner login: parties, attendance, details | `public/admin/` – dashboard, calendar, party detail drawer, attendance, staff bookings. Server-side store isolation. |

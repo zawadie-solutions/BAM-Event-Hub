@@ -16,7 +16,7 @@ const { createApp } = require('../src/app');
 const stores = [];
 const users = [];
 async function makeStore({ tz = 'America/New_York', cap = 2 } = {}) {
-  const [s] = await db.pool.query('INSERT INTO stores SET ?', [{ name: 'Fix test', slug: 'fix-' + crypto.randomBytes(5).toString('hex'), timezone: tz, max_concurrent: cap, party_minutes: 120, buffer_minutes: 30, slot_interval_min: 60, min_notice_hours: 0, payment_mode: 'deposit' }]);
+  const [s] = await db.pool.query('INSERT INTO stores SET ?', [{ name: 'Fix test', slug: 'fix-' + crypto.randomBytes(5).toString('hex'), timezone: tz, max_concurrent: cap, party_minutes: 120, buffer_minutes: 30, slot_interval_min: 60, min_notice_hours: 0, payment_mode: 'deposit', stripe_account_id: 'acct_test_fix', stripe_charges_enabled: 1 }]);
   const [p] = await db.pool.query('INSERT INTO packages SET ?', [{ store_id: s.insertId, name: 'P', price_cents: 30000, deposit_cents: 10000, included_guests: 10, extra_guest_cents: 0, max_guests: 20 }]);
   await db.query('INSERT INTO store_hours (store_id, weekday, open_time, close_time) VALUES ?', [[0, 1, 2, 3, 4, 5, 6].map((d) => [s.insertId, d, '09:00', '20:00'])]);
   stores.push(s.insertId);

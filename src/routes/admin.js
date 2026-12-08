@@ -12,6 +12,7 @@ const rsvp = require('../services/rsvp');
 const gcal = require('../services/gcal');
 const jobs = require('../services/jobs');
 const oneshop = require('../services/oneshop');
+const payments = require('../services/payments');
 const { audit } = require('../services/audit');
 const storetime = require('../services/storetime');
 
@@ -111,6 +112,30 @@ r.get('/admin/google/callback', requireUser, async (req, res) => {
   }
 });
 
+// Stripe sends the store owner back here (GET, browser redirect) after its sign-up pages.
+// /return: they finished or left; /onboard: the link expired, so make a fresh one.
+r.get('/admin/stores/:id/payments/return', requireUser, async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  try {
+    await payments.refreshStore(id);
+    const s = await db.one('SELECT stripe_charges_enabled FROM stores WHERE id=?', [id]);
+    await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'payments.onboarding_returned', entity: 'store', entityId: id, details: { charges: !!s.stripe_charges_enabled } });
+    res.redirect(`/admin/#/settings?store=${id}&payments=${s.stripe_charges_enabled ? 'connected' : 'pending'}`);
+  } catch (e) {
+    res.redirect(`/admin/#/settings?store=${id}&payments=error&msg=${encodeURIComponent(String(e.message).slice(0, 200))}`);
+  }
+});
+r.get('/admin/stores/:id/payments/onboard', requireUser, async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  try {
+    res.redirect((await payments.onboardingLink(id)).url);
+  } catch (e) {
+    res.redirect(`/admin/#/settings?store=${id}&payments=error&msg=${encodeURIComponent(String(e.message).slice(0, 200))}`);
+  }
+});
+
 r.use('/admin', requireUser);
 
 // helper: resolve the store filter for the current user
@@ -127,7 +152,7 @@ const inList = (ids) => (ids.length ? ids : [0]);
 // ------------------------------------------------------------------ stores & configuration
 r.get('/admin/stores', async (req, res) => {
   res.json(await db.query(
-    'SELECT id, name, slug, address, timezone, max_concurrent, is_active, gcal_connected_email IS NOT NULL AS gcal_connected FROM stores WHERE id IN (?) ORDER BY name', [inList(req.user.storeIds)]));
+    'SELECT id, name, slug, address, timezone, max_concurrent, is_active, gcal_connected_email IS NOT NULL AS gcal_connected, (stripe_account_id IS NOT NULL AND stripe_charges_enabled=1) AS payments_ready FROM stores WHERE id IN (?) ORDER BY name', [inList(req.user.storeIds)]));
 });
 
 r.get('/admin/stores/:id', async (req, res) => {
@@ -137,7 +162,7 @@ r.get('/admin/stores/:id', async (req, res) => {
   if (!s) throw new u.HttpError(404, 'Store not found');
   const { gcal_refresh_token, ...safe } = s;
   res.json({
-    ...safe, gcal_connected: !!gcal_refresh_token,
+    ...safe, gcal_connected: !!gcal_refresh_token, payments_ready: payments.storeReady(s), payments_mode: config.payments.mode,
     hours: await db.query('SELECT weekday, TIME_FORMAT(open_time, "%H:%i") AS open_time, TIME_FORMAT(close_time, "%H:%i") AS close_time FROM store_hours WHERE store_id=? ORDER BY weekday', [id]),
     blackouts: await db.query('SELECT id, date, reason FROM store_blackouts WHERE store_id=? AND date >= CURDATE() ORDER BY date', [id]),
     packages: await db.query('SELECT * FROM packages WHERE store_id=? AND deleted_at IS NULL ORDER BY sort_order, price_cents', [id]),
@@ -309,6 +334,32 @@ r.post('/admin/stores/:id/google/sync', async (req, res) => {
   const id = u.int(req.params.id, { min: 1 });
   assertStore(req.user, id);
   res.json({ busyBlocks: await gcal.syncBusy(await db.one('SELECT * FROM stores WHERE id=?', [id])) });
+});
+
+// Stripe payouts (Stripe Connect): the store's own Stripe account receives the parents' payments.
+r.post('/admin/stores/:id/payments/connect', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  const out = await payments.onboardingLink(id);
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'payments.onboarding_started', entity: 'store', entityId: id });
+  res.json(out);
+});
+r.post('/admin/stores/:id/payments/refresh', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  await payments.refreshStore(id);
+  const s = await db.one('SELECT * FROM stores WHERE id=?', [id]);
+  res.json({ ready: payments.storeReady(s), charges: !!s.stripe_charges_enabled, payouts: !!s.stripe_payouts_enabled, detailsSubmitted: !!s.stripe_details_submitted });
+});
+// Corporate only: forget the store's Stripe account (e.g. the wrong account was connected).
+// The account itself stays with the store owner in Stripe; online booking stops until one is connected.
+r.post('/admin/stores/:id/payments/unlink', requireCorporate, async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  const s = await db.one('SELECT stripe_account_id FROM stores WHERE id=?', [id]);
+  if (!s) throw new u.HttpError(404, 'Store not found');
+  await db.query('UPDATE stores SET stripe_account_id=NULL, stripe_charges_enabled=0, stripe_payouts_enabled=0, stripe_details_submitted=0 WHERE id=?', [id]);
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'payments.unlinked', entity: 'store', entityId: id, details: { account: s.stripe_account_id } });
+  res.json({ ok: true });
 });
 
 // ------------------------------------------------------------------ availability (staff view)
@@ -515,7 +566,9 @@ r.get('/admin/integrations', requireCorporate, async (_req, res) => {
     failedJobs: await db.query("SELECT id, type, attempts, last_error, created_at FROM jobs WHERE status='failed' ORDER BY id DESC LIMIT 25"),
     webhookErrors: await db.query('SELECT provider, event_type, error, created_at FROM webhook_events WHERE error IS NOT NULL ORDER BY id DESC LIMIT 25'),
     oneshopContacts: await db.query('SELECT oneshop_status, COUNT(*) AS n FROM contacts GROUP BY oneshop_status'),
-    stores: await db.query('SELECT id, name, gcal_connected_email, gcal_calendar_id FROM stores ORDER BY name'),
+    stores: await db.query('SELECT id, name, gcal_connected_email, gcal_calendar_id, stripe_account_id IS NOT NULL AS stripe_linked, stripe_charges_enabled, stripe_payouts_enabled FROM stores ORDER BY name'),
+    publishableKey: !!config.payments.stripePublishableKey,
+    connectWebhook: !!config.payments.stripeConnectWebhookSecret,
   });
 });
 

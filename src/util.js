@@ -6,6 +6,14 @@ function token() {
   return crypto.randomBytes(32).toString('base64url');
 }
 
+// Temporary password for a new user, e.g. Kp7w-Xr4m-Tq9z: 12 random characters (about 70 bits),
+// without look-alikes (0/O, 1/l/I) so it can be read out or typed from a note.
+function tempPassword() {
+  const chars = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const pick = () => chars[crypto.randomInt(chars.length)];
+  return [0, 1, 2].map(() => Array.from({ length: 4 }, pick).join('')).join('-');
+}
+
 // Short human-readable booking reference, e.g. BAM-7K3QX9
 function reference() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -128,7 +136,7 @@ function int(v, { min = 0, max = 1e9, name = 'number', def } = {}) {
 }
 
 module.exports = {
-  token, reference, encrypt, decrypt, sign, verify,
+  token, tempPassword, reference, encrypt, decrypt, sign, verify,
   toMinutes, fromMinutes, hhmm, nowInTz, addDays, weekday, isDate,
   money, prettyDate, prettyTime,
   HttpError, str, email, phone, int,

@@ -616,7 +616,8 @@
   }
 
   // ------------------------------------------------------------------ users (corporate)
-  async function users() {
+  // created: { name, email, password } right after "Create user", so the password can be copied once.
+  async function users(created) {
     $('#pageTitle').textContent = 'Users';
     const list = await api('/admin/users');
     const sName = (id) => (stores.find((s) => s.id === id) || {}).name || id;
@@ -626,27 +627,55 @@
           ${list.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="muted" style="font-size:12.5px">${esc(x.email)}</div></td><td>${x.role === 'corporate_admin' ? '<span class="chip purple">Corporate</span>' : '<span class="chip blue">Store</span>'}</td>
             <td style="font-size:13px">${x.role === 'corporate_admin' ? 'All' : x.storeIds.map((i) => esc(sName(i))).join(', ') || '<span class="faint">None</span>'}</td>
             <td class="muted" style="font-size:13px">${x.last_login_at ? ago(x.last_login_at) : 'Never'}</td>
-            <td>${x.is_active ? (x.id !== me.id ? `<button class="btn ghost sm" data-deact="${x.id}">Deactivate</button>` : '') : `<button class="btn ghost sm" data-act="${x.id}">Reactivate</button>`}</td></tr>`).join('')}
+            <td>${x.id === me.id ? '' : `<div style="display:flex;flex-direction:column;gap:6px;align-items:stretch">${x.is_active ? `<button class="btn ghost sm" data-deact="${x.id}">Deactivate</button>` : `<button class="btn ghost sm" data-act="${x.id}">Reactivate</button>`}<button class="btn danger sm" data-del="${x.id}">Delete</button></div>`}</td></tr>`).join('')}
         </tbody></table></div></section>
+        <div class="stack-sm">
+        ${created ? `<section class="card stack-sm" id="newPw">
+          <h2>User created</h2>
+          <p class="muted" style="font-size:14px">Give <b style="color:var(--text)">${esc(created.name)}</b> this temporary password with their email, <b style="color:var(--text)">${esc(created.email)}</b>. It is shown only now. If it gets lost, they can use "Forgot your password?" on the sign-in page.</p>
+          <div class="row" style="gap:8px;flex-wrap:nowrap"><input id="newPwValue" readonly value="${esc(created.password)}" style="font-family:ui-monospace,Consolas,monospace;font-size:16px;letter-spacing:.5px"><button class="btn" type="button" id="newPwCopy">Copy</button></div>
+        </section>` : ''}
         <form class="card stack-sm" id="uf">
           <h2>Add a user</h2>
           <div class="field"><label>Name</label><input name="name"></div>
           <div class="field"><label>Email</label><input name="email" type="email"></div>
-          <div class="field"><label>Temporary password (10+ characters)</label><input name="password" type="text" autocomplete="new-password"></div>
+          <p class="muted" style="font-size:13px;margin:0">A temporary password is created for you when you add the user.</p>
           <div class="field"><label>Role</label><select name="role"><option value="store_user">Store owner / staff</option><option value="corporate_admin">Corporate admin</option></select></div>
           <div class="field"><label>Stores</label>${stores.map((s) => `<label class="check" style="margin-bottom:6px;padding:8px 12px"><input type="checkbox" name="store" value="${s.id}"><span>${esc(s.name)}</span></label>`).join('')}</div>
           <button class="btn" type="submit">Create user</button>
         </form>
+        </div>
       </div>`;
+    if (created) {
+      $('#newPwCopy').onclick = async () => {
+        try { await navigator.clipboard.writeText(created.password); toast('Password copied'); }
+        catch (_) {
+          // Older browsers or a refused clipboard: copy the selected text instead.
+          $('#newPwValue').select();
+          let ok = false;
+          try { ok = document.execCommand('copy'); } catch (__) { /* fall through */ }
+          toast(ok ? 'Password copied' : 'Press Ctrl+C to copy the selected password');
+        }
+      };
+    }
     $('#uf').addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.target;
       try {
-        await api('/admin/users', { method: 'POST', body: { name: f.name.value, email: f.email.value, password: f.password.value, role: f.role.value, storeIds: $$('[name=store]:checked', f).map((c) => Number(c.value)) } });
-        toast('User created'); users();
+        const name = f.name.value.trim();
+        const res = await api('/admin/users', { method: 'POST', body: { name, email: f.email.value, role: f.role.value, storeIds: $$('[name=store]:checked', f).map((c) => Number(c.value)) } });
+        toast('User created'); users({ name, email: res.email, password: res.password });
       } catch (er) { toast(er.message, 'error'); }
     });
     $('#view').onclick = async (e) => {
+      const del = e.target.closest('[data-del]');
+      if (del) {
+        const x = list.find((v) => v.id === Number(del.dataset.del));
+        if (!confirm(`Delete ${x.name} (${x.email}) for good?\n\nThey won't be able to sign in, and this can't be undone. Parties at their store are not affected.\n\nTo block them for now and keep the option to bring them back, choose Deactivate instead.`)) return;
+        try { await api('/admin/users/' + x.id, { method: 'DELETE', body: {} }); toast('User deleted'); users(); }
+        catch (er) { toast(er.message, 'error'); }
+        return;
+      }
       const b = e.target.closest('[data-deact],[data-act]'); if (!b) return;
       const id = b.dataset.deact || b.dataset.act;
       await api('/admin/users/' + id, { method: 'PUT', body: { is_active: !!b.dataset.act } }); users();

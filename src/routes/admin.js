@@ -607,8 +607,8 @@ r.post('/admin/users', requireCorporate, async (req, res) => {
   const email = u.email(req.body.email, { required: true });
   const name = u.str(req.body.name, { required: true, name: 'Name', max: 150 });
   const role = req.body.role === 'corporate_admin' ? 'corporate_admin' : 'store_user';
-  const password = String(req.body.password || '');
-  if (password.length < 10) throw new u.HttpError(400, 'Password must be at least 10 characters');
+  // The system picks the temporary password; it is returned once so the admin can copy it.
+  const password = u.tempPassword();
   const storeIds = (Array.isArray(req.body.storeIds) ? req.body.storeIds : []).map((x) => u.int(x, { min: 1 }));
   const id = await db.tx(async (conn) => {
     const [ins] = await conn.query('INSERT INTO users (email, name, password_hash, role) VALUES (?,?,?,?)', [email, name, await bcrypt.hash(password, 12), role]);
@@ -616,7 +616,21 @@ r.post('/admin/users', requireCorporate, async (req, res) => {
     await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'user.created', entity: 'user', entityId: ins.insertId, details: { role, storeIds } }, conn);
     return ins.insertId;
   }).catch((e) => { if (e.code === 'ER_DUP_ENTRY') throw new u.HttpError(409, 'A user with this email already exists'); throw e; });
-  res.status(201).json({ id });
+  res.status(201).json({ id, email, password });
+});
+
+// Delete a user for good (Deactivate keeps them and can be undone). Parties they booked stay.
+r.delete('/admin/users/:id', requireCorporate, async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  if (id === req.user.id) throw new u.HttpError(400, 'You cannot delete your own account');
+  const user = await db.one('SELECT id, email, name, role FROM users WHERE id=?', [id]);
+  if (!user) throw new u.HttpError(404, 'User not found');
+  await db.tx(async (conn) => {
+    await conn.query('UPDATE bookings SET created_by_user_id=NULL WHERE created_by_user_id=?', [id]);
+    await conn.query('DELETE FROM users WHERE id=?', [id]); // store links and reset links go with it
+    await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'user.deleted', entity: 'user', entityId: id, details: { email: user.email, name: user.name, role: user.role } }, conn);
+  });
+  res.json({ ok: true });
 });
 
 r.put('/admin/users/:id', requireCorporate, async (req, res) => {

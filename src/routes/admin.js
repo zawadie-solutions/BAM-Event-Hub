@@ -66,7 +66,7 @@ r.post('/auth/reset', resetLimiter, async (req, res) => {
     [sha256(t)]);
   if (!row) throw new u.HttpError(400, 'This reset link is invalid or has expired. Please request a new one.');
   await db.tx(async (conn) => {
-    await conn.query('UPDATE users SET password_hash=? WHERE id=?', [await bcrypt.hash(password, 12), row.user_id]);
+    await conn.query('UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?', [await bcrypt.hash(password, 12), row.user_id]);
     await conn.query('UPDATE password_resets SET used_at=UTC_TIMESTAMP() WHERE user_id=? AND used_at IS NULL', [row.user_id]);
     // Sign the user out everywhere.
     await conn.query("DELETE FROM sessions WHERE JSON_VALID(data) AND JSON_EXTRACT(data, '$.userId') = ?", [row.user_id]);
@@ -79,9 +79,28 @@ r.post('/auth/logout', (req, res) => {
   req.session.destroy(() => res.json({ ok: true }));
 });
 
+// Signed-in users choose their own password. Required after signing in with a temporary one.
+const changeLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: 'Too many attempts. Try again in 15 minutes.' } });
+r.post('/auth/change-password', changeLimiter, requireUser, async (req, res) => {
+  const current = String(req.body.currentPassword || '');
+  const next = String(req.body.newPassword || '');
+  if (next.length < 10) throw new u.HttpError(400, 'Your new password must be at least 10 characters');
+  if (next.length > 200) throw new u.HttpError(400, 'Your new password is too long');
+  const row = await db.one('SELECT password_hash FROM users WHERE id=?', [req.user.id]);
+  if (!(await bcrypt.compare(current, row.password_hash))) throw new u.HttpError(400, 'Your current password is incorrect');
+  if (next === current) throw new u.HttpError(400, 'Choose a password different from your current one');
+  await db.tx(async (conn) => {
+    await conn.query('UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?', [await bcrypt.hash(next, 12), req.user.id]);
+    // Sign out their other devices; this one stays signed in.
+    await conn.query("DELETE FROM sessions WHERE session_id<>? AND JSON_VALID(data) AND JSON_EXTRACT(data, '$.userId') = ?", [req.sessionID, req.user.id]);
+    await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'auth.password_changed', entity: 'user', entityId: req.user.id }, conn);
+  });
+  res.json({ ok: true });
+});
+
 r.get('/auth/me', requireUser, async (req, res) => {
   const stores = await db.query('SELECT id, name FROM stores WHERE id IN (?) ORDER BY name', [req.user.storeIds.length ? req.user.storeIds : [0]]);
-  res.json({ user: { id: req.user.id, name: req.user.name, email: req.user.email, role: req.user.role }, stores, oneshopMode: oneshop.mode(), googleEnabled: gcal.enabled() });
+  res.json({ user: { id: req.user.id, name: req.user.name, email: req.user.email, role: req.user.role, mustChangePassword: req.user.mustChangePassword }, stores, oneshopMode: oneshop.mode(), googleEnabled: gcal.enabled() });
 });
 
 // Google OAuth callback comes back as a browser redirect (GET) with the signed state.
@@ -611,7 +630,7 @@ r.post('/admin/users', requireCorporate, async (req, res) => {
   const password = u.tempPassword();
   const storeIds = (Array.isArray(req.body.storeIds) ? req.body.storeIds : []).map((x) => u.int(x, { min: 1 }));
   const id = await db.tx(async (conn) => {
-    const [ins] = await conn.query('INSERT INTO users (email, name, password_hash, role) VALUES (?,?,?,?)', [email, name, await bcrypt.hash(password, 12), role]);
+    const [ins] = await conn.query('INSERT INTO users (email, name, password_hash, role, must_change_password) VALUES (?,?,?,?,1)', [email, name, await bcrypt.hash(password, 12), role]);
     if (storeIds.length) await conn.query('INSERT INTO user_stores (user_id, store_id) VALUES ?', [storeIds.map((s) => [ins.insertId, s])]);
     await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'user.created', entity: 'user', entityId: ins.insertId, details: { role, storeIds } }, conn);
     return ins.insertId;
@@ -642,6 +661,7 @@ r.put('/admin/users/:id', requireCorporate, async (req, res) => {
   if (req.body.password) {
     if (String(req.body.password).length < 10) throw new u.HttpError(400, 'Password must be at least 10 characters');
     f.password_hash = await bcrypt.hash(String(req.body.password), 12);
+    f.must_change_password = 1; // a password set by an admin is temporary
   }
   if (id === req.user.id && (f.is_active === 0 || f.role === 'store_user')) throw new u.HttpError(400, 'You cannot remove your own admin access');
   await db.tx(async (conn) => {

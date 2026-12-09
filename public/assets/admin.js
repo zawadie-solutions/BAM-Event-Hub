@@ -15,7 +15,7 @@
       const r = await api('/auth/me');
       me = r.user; stores = r.stores; ctx = r;
       $('#login').hidden = true; $('#app').hidden = false;
-      $('#me').textContent = initials(me.name); $('#me').title = `${me.name} (${me.email})`;
+      $('#me').textContent = initials(me.name); $('#me').title = `${me.name} (${me.email}) · Your account`;
       $$('[data-corp]').forEach((a) => { a.hidden = !isCorp(); });
       const sel = $('#storeSel');
       const saved = (() => { try { return localStorage.getItem('bam.store'); } catch (_) { return null; } })();
@@ -51,21 +51,24 @@
   $('#storeSel').addEventListener('change', () => { try { localStorage.setItem('bam.store', $('#storeSel').value); } catch (_) { /* ignore */ } route(); });
 
   // ------------------------------------------------------------------ router
-  const routes = { dashboard, bookings: bookingsView, new: newBooking, reports, settings, users, system };
+  const routes = { dashboard, bookings: bookingsView, new: newBooking, reports, settings, users, system, account };
   function route() {
     if (!me) return;
     const [path, query] = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('?');
-    const [name, arg] = path.split('/');
+    let [name, arg] = path.split('/');
+    // Signed in with a temporary password: choosing their own comes before anything else.
+    $('#nav').hidden = !!me.mustChangePassword;
+    if (me.mustChangePassword) name = 'account';
     const qStore = new URLSearchParams(query || '').get('store');
     if (qStore && [...$('#storeSel').options].some((o) => o.value === qStore)) $('#storeSel').value = qStore;
     $('#view').onclick = null;
     const fn = routes[name] || dashboard;
     $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.r === (routes[name] ? name : 'dashboard')));
-    $('#storeSel').parentElement.hidden = ['users', 'system'].includes(name);
+    $('#storeSel').parentElement.hidden = ['users', 'system', 'account'].includes(name);
     $('#view').innerHTML = '<div class="loading">Loading…</div>';
     closeDrawer();
     Promise.resolve(fn(arg)).catch((e) => {
-      if (e.status === 401) return boot();
+      if (e.status === 401 || e.code === 'password_change_required') return boot();
       $('#view').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
     });
   }
@@ -632,7 +635,7 @@
         <div class="stack-sm">
         ${created ? `<section class="card stack-sm" id="newPw">
           <h2>User created</h2>
-          <p class="muted" style="font-size:14px">Give <b style="color:var(--text)">${esc(created.name)}</b> this temporary password with their email, <b style="color:var(--text)">${esc(created.email)}</b>. It is shown only now. If it gets lost, they can use "Forgot your password?" on the sign-in page.</p>
+          <p class="muted" style="font-size:14px">Give <b style="color:var(--text)">${esc(created.name)}</b> this temporary password with their email, <b style="color:var(--text)">${esc(created.email)}</b>. It is shown only now. When they first sign in, they will be asked to choose their own password.</p>
           <div class="row" style="gap:8px;flex-wrap:nowrap"><input id="newPwValue" readonly value="${esc(created.password)}" style="font-family:ui-monospace,Consolas,monospace;font-size:16px;letter-spacing:.5px"><button class="btn" type="button" id="newPwCopy">Copy</button></div>
         </section>` : ''}
         <form class="card stack-sm" id="uf">
@@ -680,6 +683,41 @@
       const id = b.dataset.deact || b.dataset.act;
       await api('/admin/users/' + id, { method: 'PUT', body: { is_active: !!b.dataset.act } }); users();
     };
+  }
+
+  // ------------------------------------------------------------------ your account
+  async function account() {
+    const forced = !!me.mustChangePassword;
+    $('#pageTitle').textContent = forced ? 'Choose your password' : 'Your account';
+    $('#view').innerHTML = `
+      <div style="max-width:480px">
+        ${forced ? `<div class="notice" style="margin-bottom:16px">Welcome, ${esc(me.name)}. You signed in with a temporary password. Choose your own password to continue.</div>`
+          : `<section class="card stack-sm" style="margin-bottom:16px"><h2>${esc(me.name)}</h2><p class="muted" style="font-size:14px;margin:0">${esc(me.email)} · ${me.role === 'corporate_admin' ? 'Corporate admin' : 'Store owner / staff'}</p></section>`}
+        <form class="card stack-sm" id="pwf">
+          <h2>${forced ? 'Your new password' : 'Change password'}</h2>
+          <div class="field"><label for="pwCur">${forced ? 'Temporary password' : 'Current password'}</label><input id="pwCur" type="password" autocomplete="current-password" required></div>
+          <div class="field"><label for="pwNew">New password (10+ characters)</label><input id="pwNew" type="password" autocomplete="new-password" minlength="10" required></div>
+          <div class="field"><label for="pwNew2">Type the new password again</label><input id="pwNew2" type="password" autocomplete="new-password" minlength="10" required></div>
+          <div id="pwErr" class="notice error" hidden></div>
+          <button class="btn" type="submit" id="pwBtn">${forced ? 'Save and continue' : 'Change password'}</button>
+          ${forced ? '' : '<p class="muted" style="font-size:13px;margin:0">Your other devices will be signed out.</p>'}
+        </form>
+      </div>`;
+    $('#pwCur').focus();
+    $('#pwf').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = (m) => { $('#pwErr').textContent = m; $('#pwErr').hidden = !m; };
+      err('');
+      if ($('#pwNew').value !== $('#pwNew2').value) return err('The two new passwords do not match.');
+      busy($('#pwBtn'), true, 'Saving…');
+      try {
+        await api('/auth/change-password', { method: 'POST', body: { currentPassword: $('#pwCur').value, newPassword: $('#pwNew').value } });
+        toast('Password changed');
+        if (!forced) return account();
+        me.mustChangePassword = false;
+        if (location.hash === '#/dashboard') route(); else location.hash = '#/dashboard';
+      } catch (er) { err(er.message); busy($('#pwBtn'), false); }
+    });
   }
 
   // ------------------------------------------------------------------ system (corporate)

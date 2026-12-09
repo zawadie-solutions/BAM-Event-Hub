@@ -19,6 +19,7 @@ const ADD_COLUMNS = [
   ['stores', 'stripe_payouts_enabled', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER stripe_charges_enabled'],
   ['stores', 'stripe_details_submitted', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER stripe_payouts_enabled'],
   ['payments', 'stripe_account_id', 'VARCHAR(255) NULL AFTER provider_payment_id'],
+  ['users', 'must_change_password', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_active'],
 ];
 
 // createDatabase: try CREATE DATABASE first (local development; on Hostinger it is made in hPanel).

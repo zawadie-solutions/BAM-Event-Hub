@@ -7,7 +7,7 @@ const MySQLStore = require('express-mysql-session')(session);
 const config = require('./config');
 const db = require('./db');
 require('./services/handlers'); // register background job handlers
-const { loadUser, requireJson } = require('./middleware/auth');
+const { loadUser, requireJson, requireOwnPassword } = require('./middleware/auth');
 const { HttpError } = require('./util');
 
 // Changes on every deploy/restart (or set ASSET_VERSION explicitly, e.g. to the git commit).
@@ -54,6 +54,7 @@ function createApp() {
   app.use('/api', requireJson);
   app.use('/api', loadUser);
   app.use('/api/public', require('./routes/public'));
+  app.use('/api', requireOwnPassword);
   app.use('/api', require('./routes/admin'));
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
 
@@ -87,7 +88,7 @@ function createApp() {
     const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
     if (status >= 500) console.error(`[error] ${req.method} ${req.originalUrl}`, err);
     if (req.originalUrl.startsWith('/api')) {
-      res.status(status).json({ error: status >= 500 ? 'Something went wrong. Please try again.' : err.message });
+      res.status(status).json({ error: status >= 500 ? 'Something went wrong. Please try again.' : err.message, ...(status < 500 && err.code && typeof err.code === 'string' && !err.code.startsWith('ER_') ? { code: err.code } : {}) });
     } else {
       res.status(status).send(status === 404 ? 'Not found' : 'Error');
     }

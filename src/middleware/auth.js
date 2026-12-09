@@ -5,8 +5,10 @@ const { HttpError } = require('../util');
 async function loadUser(req, _res, next) {
   try {
     if (req.session && req.session.userId) {
-      const user = await db.one('SELECT id, email, name, role FROM users WHERE id=? AND is_active=1', [req.session.userId]);
+      const user = await db.one('SELECT id, email, name, role, must_change_password FROM users WHERE id=? AND is_active=1', [req.session.userId]);
       if (user) {
+        user.mustChangePassword = !!user.must_change_password;
+        delete user.must_change_password;
         if (user.role === 'corporate_admin') {
           user.storeIds = (await db.query('SELECT id FROM stores')).map((r) => r.id);
         } else {
@@ -21,6 +23,16 @@ async function loadUser(req, _res, next) {
 
 function requireUser(req, _res, next) {
   if (!req.user) return next(new HttpError(401, 'Please sign in'));
+  next();
+}
+
+// Someone signed in with a temporary password may only choose a new one (or sign out) first.
+function requireOwnPassword(req, _res, next) {
+  if (req.user && req.user.mustChangePassword && !req.path.startsWith('/auth/')) {
+    const err = new HttpError(403, 'Please choose your own password first');
+    err.code = 'password_change_required';
+    return next(err);
+  }
   next();
 }
 
@@ -47,4 +59,4 @@ function requireJson(req, _res, next) {
   next();
 }
 
-module.exports = { loadUser, requireUser, requireCorporate, canAccessStore, assertStore, requireJson };
+module.exports = { loadUser, requireUser, requireOwnPassword, requireCorporate, canAccessStore, assertStore, requireJson };

@@ -65,7 +65,10 @@ test('delete: only corporate admins, never yourself, and the user is gone for go
 
   const owner = await client();
   assert.strictEqual((await owner('POST', '/auth/login', { email: `gone-${tag}@example.test`, password: created.password })).status, 200);
-  assert.strictEqual((await owner('DELETE', `/admin/users/${users[0]}`)).status, 403); // store owners can't delete
+  await db.query('UPDATE users SET must_change_password=0 WHERE id=?', [created.id]); // as if they chose their own
+  const denied = await owner('DELETE', `/admin/users/${users[0]}`);
+  assert.strictEqual(denied.status, 403); // store owners can't delete
+  assert.strictEqual((await denied.json()).error, 'Corporate administrators only');
   assert.strictEqual((await admin('DELETE', `/admin/users/${users[0]}`)).status, 400); // not your own account
   assert.strictEqual((await admin('DELETE', '/admin/users/999999999')).status, 404);
 
@@ -76,6 +79,44 @@ test('delete: only corporate admins, never yourself, and the user is gone for go
   // Their open session stops working and they can't sign in again.
   assert.strictEqual((await owner('GET', '/admin/bookings')).status, 401);
   assert.strictEqual((await owner('POST', '/auth/login', { email: `gone-${tag}@example.test`, password: created.password })).status, 401);
+});
+
+test('temporary password: must choose their own before anything else; other devices get signed out', async () => {
+  // Made directly (not through the API) to stay under the sign-in rate limit of 10 per 15 minutes.
+  const email = `temp-${tag}@example.test`;
+  const [ins] = await db.pool.query("INSERT INTO users (email, name, password_hash, role, must_change_password) VALUES (?, 'Temp Owner', ?, 'store_user', 1)", [email, await bcrypt.hash('Temp-Pass-1234', 4)]);
+  users.push(ins.insertId);
+  await db.query('INSERT INTO user_stores (user_id, store_id) VALUES (?,?)', [ins.insertId, storeId]);
+
+  const a = await client();
+  const b = await client(); // a second device
+  assert.strictEqual((await a('POST', '/auth/login', { email, password: 'Temp-Pass-1234' })).status, 200);
+  assert.strictEqual((await b('POST', '/auth/login', { email, password: 'Temp-Pass-1234' })).status, 200);
+  assert.strictEqual((await (await a('GET', '/auth/me')).json()).user.mustChangePassword, true);
+  const blocked = await a('GET', '/admin/bookings');
+  assert.strictEqual(blocked.status, 403);
+  assert.strictEqual((await blocked.json()).code, 'password_change_required');
+
+  const change = (call, currentPassword, newPassword) => call('POST', '/auth/change-password', { currentPassword, newPassword });
+  assert.strictEqual((await change(a, 'wrong-password-1', 'My-Own-Password-1')).status, 400);
+  assert.strictEqual((await change(a, 'Temp-Pass-1234', 'short')).status, 400);
+  assert.strictEqual((await change(a, 'Temp-Pass-1234', 'Temp-Pass-1234')).status, 400);
+  assert.strictEqual((await change(a, 'Temp-Pass-1234', 'My-Own-Password-1')).status, 200);
+
+  assert.strictEqual((await (await a('GET', '/auth/me')).json()).user.mustChangePassword, false);
+  assert.strictEqual((await a('GET', '/admin/bookings')).status, 200);
+  assert.strictEqual((await b('GET', '/auth/me')).status, 401); // other device signed out
+  assert.ok(await db.one("SELECT id FROM audit_log WHERE action='auth.password_changed' AND entity_id=?", [String(ins.insertId)]));
+
+  // Later, a voluntary change from the account page works the same way.
+  assert.strictEqual((await change(a, 'My-Own-Password-1', 'Another-Password-2')).status, 200);
+  assert.strictEqual((await b('POST', '/auth/login', { email, password: 'Temp-Pass-1234' })).status, 401);
+  assert.strictEqual((await b('POST', '/auth/login', { email, password: 'Another-Password-2' })).status, 200);
+});
+
+test('admin-created users start with a temporary password', async () => {
+  const row = await db.one('SELECT must_change_password FROM users WHERE email=?', [`owner-${tag}@example.test`]);
+  assert.strictEqual(Number(row.must_change_password), 1);
 });
 
 test.after(async () => {

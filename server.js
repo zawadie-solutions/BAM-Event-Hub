@@ -12,6 +12,14 @@ async function start() {
       console.error(`[migrate] failed: ${err.message}`);
     }
   }
+  // First run: create the pilot stores and the admin login. Remove the SEED_ variables afterwards.
+  if (process.env.SEED_ADMIN_EMAIL && process.env.SEED_ADMIN_PASSWORD) {
+    try {
+      await require('./src/seed').seed();
+    } catch (err) {
+      console.error(`[seed] failed: ${err.message}`);
+    }
+  }
 
   const app = createApp();
   const server = app.listen(config.port, () => {

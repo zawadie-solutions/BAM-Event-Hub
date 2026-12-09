@@ -14,7 +14,7 @@ Follows the Zawadie Hostinger Build Stack Standard v1.0. Uses **1 of the 5 Node.
 
 ## 1. Database
 1. hPanel → Databases → MySQL: create database + user; note host, name, user, password.
-2. Import `db/schema.sql` in phpMyAdmin **or** run `npm run migrate` from the app's SSH terminal.
+2. Nothing to import: the app creates missing tables and columns each time it starts (set `AUTO_MIGRATE=false` to turn this off). `npm run migrate` does the same from the SSH terminal.
 
 ## 2. Node.js app
 1. hPanel → Websites → Node.js → create app, Node **22 LTS** (or 20), entry file `server.js`.

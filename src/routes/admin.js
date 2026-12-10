@@ -626,7 +626,8 @@ r.post('/admin/users', requireCorporate, async (req, res) => {
   const email = u.email(req.body.email, { required: true });
   const name = u.str(req.body.name, { required: true, name: 'Name', max: 150 });
   const role = req.body.role === 'corporate_admin' ? 'corporate_admin' : 'store_user';
-  // The system picks the temporary password; it is returned once so the admin can copy it.
+  // The new user gets an email with a one-time link to choose their own password. The system
+  // also picks a temporary password, shown to the admin only if that email could not be sent.
   const password = u.tempPassword();
   const storeIds = (Array.isArray(req.body.storeIds) ? req.body.storeIds : []).map((x) => u.int(x, { min: 1 }));
   const id = await db.tx(async (conn) => {
@@ -635,8 +636,51 @@ r.post('/admin/users', requireCorporate, async (req, res) => {
     await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'user.created', entity: 'user', entityId: ins.insertId, details: { role, storeIds } }, conn);
     return ins.insertId;
   }).catch((e) => { if (e.code === 'ER_DUP_ENTRY') throw new u.HttpError(409, 'A user with this email already exists'); throw e; });
-  res.status(201).json({ id, email, password });
+  const sent = await sendSetupEmail({ id, name, email }, req.user);
+  // The temporary password leaves the server only when the email did not go out.
+  res.status(201).json({ id, email, emailStatus: sent.status, emailError: sent.error, password: sent.status === 'sent' ? undefined : password });
 });
+
+// Sends a new set-up link (e.g. the first email was missed or expired). Older unused links stop working.
+r.post('/admin/users/:id/invite', requireCorporate, async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  const user = await db.one('SELECT id, name, email, is_active FROM users WHERE id=?', [id]);
+  if (!user) throw new u.HttpError(404, 'User not found');
+  if (!user.is_active) throw new u.HttpError(400, 'Reactivate this user before sending a set-up email');
+  const sent = await sendSetupEmail(user, req.user);
+  if (sent.status !== 'sent' && sent.status !== 'logged') throw new u.HttpError(502, `The email could not be sent: ${sent.error}`);
+  res.json({ status: sent.status, deliveredTo: config.email.redirectTo || user.email });
+});
+
+// Welcome email with a one-time link (valid 72 hours) to choose a password. Never throws:
+// returns { status: 'sent' | 'logged' | 'failed', error }. 'logged' = no email provider set up.
+const SETUP_LINK_HOURS = 72;
+async function sendSetupEmail(user, by) {
+  const msg = require('../services/messaging');
+  const t = u.token();
+  await db.tx(async (conn) => {
+    await conn.query('UPDATE password_resets SET used_at=UTC_TIMESTAMP() WHERE user_id=? AND used_at IS NULL', [user.id]);
+    await conn.query(`INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?,?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ${SETUP_LINK_HOURS} HOUR))`, [user.id, sha256(t)]);
+    await audit({ userId: by.id, actor: `user:${by.id}`, action: 'user.setup_email_sent', entity: 'user', entityId: user.id }, conn);
+  });
+  const link = `${config.baseUrl}/admin/reset.html?t=${t}&welcome=1`;
+  const lines = [
+    `Hi ${user.name}, ${by.name} has created your ${config.brandName} account.`,
+    `Use the button below to choose your password. The link works once and expires in ${SETUP_LINK_HOURS} hours.`,
+    `After that, sign in at ${config.baseUrl}/admin/ with this email address (${user.email}).`,
+  ];
+  try {
+    const out = await msg.sendEmail({
+      to: user.email, purpose: 'account_setup', subject: `Set up your ${config.brandName} account`,
+      text: `${lines.join('\n')}\n\n${link}`, logText: `${lines.join('\n')}\n\n[set-up link withheld]`,
+      html: msg.htmlEmail({ title: 'Welcome! Set up your account', lines, button: { label: 'Choose my password', url: link } }),
+    });
+    return { status: out.status };
+  } catch (err) {
+    console.error('[users] set-up email failed', err.message);
+    return { status: 'failed', error: err.message };
+  }
+}
 
 // Delete a user for good (Deactivate keeps them and can be undone). Parties they booked stay.
 r.delete('/admin/users/:id', requireCorporate, async (req, res) => {

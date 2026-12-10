@@ -20,14 +20,14 @@
     <div class="auth-form"><div style="width:100%;max-width:420px">
     <form class="card stack" id="resetForm" novalidate>
       <a class="brand" href="/"><img class="logo-img" src="/assets/logo.png" alt="Bricks &amp; Minifigs" width="151" height="44"> <span class="brand-sub">Events Hub</span></a>
-      <div><h1 style="font-size:22px">Choose a new password</h1><p class="muted" style="font-size:14px">At least 10 characters. You'll be signed out on other devices.</p></div>
+      <div><h1 style="font-size:22px" id="heading">Choose a new password</h1><p class="muted" style="font-size:14px" id="intro">At least 10 characters. You'll be signed out on other devices.</p></div>
       <div class="field" style="margin:0"><label for="pw1">New password</label><input id="pw1" type="password" autocomplete="new-password" minlength="10" required></div>
       <div class="field" style="margin:0"><label for="pw2">Repeat new password</label><input id="pw2" type="password" autocomplete="new-password" minlength="10" required></div>
       <div id="msg" class="notice error" hidden></div>
       <button class="btn lg block" id="resetBtn" type="submit">Save new password</button>
     </form>
     <div class="card stack" id="done" hidden>
-      <h1 style="font-size:22px">Password updated</h1>
+      <h1 style="font-size:22px" id="doneHeading">Password updated</h1>
       <p class="muted">You can now sign in with your new password.</p>
       <a class="btn lg block" href="/admin/">Go to sign in</a>
     </div>

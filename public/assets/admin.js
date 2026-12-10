@@ -298,7 +298,7 @@
       };
     }
   }
-  const MSG_PURPOSE = { confirmation: 'Booking confirmation', invite: 'Invitation', rsvp_notice: 'RSVP alert to parent', reminder: 'Party reminder', thank_you: 'Thank-you', party_moved: 'New date notice', party_cancelled: 'Cancellation notice', staff_alert: 'Alert to store', password_reset: 'Password reset' };
+  const MSG_PURPOSE = { confirmation: 'Booking confirmation', invite: 'Invitation', rsvp_notice: 'RSVP alert to parent', reminder: 'Party reminder', thank_you: 'Thank-you', party_moved: 'New date notice', party_cancelled: 'Cancellation notice', staff_alert: 'Alert to store', password_reset: 'Password reset', account_setup: 'Account set-up' };
   const MSG_STATUS = {
     sent: ['green', 'Sent'], delivered: ['green', 'Delivered'], failed: ['red', 'Failed'], queued: ['amber', 'Sending'],
     logged: ['plain', 'Not sent (texting not set up)'],
@@ -619,7 +619,8 @@
   }
 
   // ------------------------------------------------------------------ users (corporate)
-  // created: { name, email, password } right after "Create user", so the password can be copied once.
+  // created: { name, email, emailStatus, emailError, password } right after "Create user". A password
+  // comes back only when the set-up email did not go out, so the admin can pass it on instead.
   async function users(created) {
     $('#pageTitle').textContent = 'Users';
     const list = await api('/admin/users');
@@ -630,26 +631,30 @@
           ${list.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="muted" style="font-size:12.5px">${esc(x.email)}</div></td><td>${x.role === 'corporate_admin' ? '<span class="chip purple">Corporate</span>' : '<span class="chip blue">Store</span>'}</td>
             <td style="font-size:13px">${x.role === 'corporate_admin' ? 'All' : x.storeIds.map((i) => esc(sName(i))).join(', ') || '<span class="faint">None</span>'}</td>
             <td class="muted" style="font-size:13px">${x.last_login_at ? ago(x.last_login_at) : 'Never'}</td>
-            <td>${x.id === me.id ? '' : `<div style="display:flex;flex-direction:column;gap:6px;align-items:stretch">${x.is_active ? `<button class="btn ghost sm" data-deact="${x.id}">Deactivate</button>` : `<button class="btn ghost sm" data-act="${x.id}">Reactivate</button>`}<button class="btn danger sm" data-del="${x.id}">Delete</button></div>`}</td></tr>`).join('')}
+            <td>${x.id === me.id ? '' : `<div style="display:flex;flex-direction:column;gap:6px;align-items:stretch">${x.is_active && !x.last_login_at ? `<button class="btn ghost sm" data-invite="${x.id}">Resend set-up email</button>` : ''}${x.is_active ? `<button class="btn ghost sm" data-deact="${x.id}">Deactivate</button>` : `<button class="btn ghost sm" data-act="${x.id}">Reactivate</button>`}<button class="btn danger sm" data-del="${x.id}">Delete</button></div>`}</td></tr>`).join('')}
         </tbody></table></div></section>
         <div class="stack-sm">
-        ${created ? `<section class="card stack-sm" id="newPw">
+        ${created && created.emailStatus === 'sent' ? `<section class="card stack-sm" id="newUser">
           <h2>User created</h2>
-          <p class="muted" style="font-size:14px">Give <b style="color:var(--text)">${esc(created.name)}</b> this temporary password with their email, <b style="color:var(--text)">${esc(created.email)}</b>. It is shown only now. When they first sign in, they will be asked to choose their own password.</p>
+          <p class="muted" style="font-size:14px">We emailed <b style="color:var(--text)">${esc(created.name)}</b> at <b style="color:var(--text)">${esc(created.email)}</b> a link to choose their password. The link works for 72 hours. If they don't get it, use <b style="color:var(--text)">Resend set-up email</b> next to their name.</p>
+        </section>` : ''}
+        ${created && created.emailStatus !== 'sent' ? `<section class="card stack-sm" id="newPw">
+          <h2>User created, but the email was not sent</h2>
+          <p class="muted" style="font-size:14px">${created.emailStatus === 'failed' ? `The set-up email could not be sent (${esc(created.emailError || 'unknown error')}).` : 'Email sending is not set up yet.'} Give <b style="color:var(--text)">${esc(created.name)}</b> this temporary password with their email, <b style="color:var(--text)">${esc(created.email)}</b>. It is shown only now. When they first sign in, they will be asked to choose their own password.</p>
           <div class="row" style="gap:8px;flex-wrap:nowrap"><input id="newPwValue" readonly value="${esc(created.password)}" style="font-family:ui-monospace,Consolas,monospace;font-size:16px;letter-spacing:.5px"><button class="btn" type="button" id="newPwCopy">Copy</button></div>
         </section>` : ''}
         <form class="card stack-sm" id="uf">
           <h2>Add a user</h2>
           <div class="field"><label>Name</label><input name="name"></div>
           <div class="field"><label>Email</label><input name="email" type="email"></div>
-          <p class="muted" style="font-size:13px;margin:0">A temporary password is created for you when you add the user.</p>
+          <p class="muted" style="font-size:13px;margin:0">We email them a link to choose their own password.</p>
           <div class="field"><label>Role</label><select name="role"><option value="store_user">Store owner / staff</option><option value="corporate_admin">Corporate admin</option></select></div>
           <div class="field"><label>Stores</label>${stores.map((s) => `<label class="check" style="margin-bottom:6px;padding:8px 12px"><input type="checkbox" name="store" value="${s.id}"><span>${esc(s.name)}</span></label>`).join('')}</div>
           <button class="btn" type="submit">Create user</button>
         </form>
         </div>
       </div>`;
-    if (created) {
+    if (created && created.password) {
       $('#newPwCopy').onclick = async () => {
         try { await navigator.clipboard.writeText(created.password); toast('Password copied'); }
         catch (_) {
@@ -667,10 +672,22 @@
       try {
         const name = f.name.value.trim();
         const res = await api('/admin/users', { method: 'POST', body: { name, email: f.email.value, role: f.role.value, storeIds: $$('[name=store]:checked', f).map((c) => Number(c.value)) } });
-        toast('User created'); users({ name, email: res.email, password: res.password });
+        toast(res.emailStatus === 'sent' ? 'User created and set-up email sent' : 'User created');
+        users({ name, email: res.email, emailStatus: res.emailStatus, emailError: res.emailError, password: res.password });
       } catch (er) { toast(er.message, 'error'); }
     });
     $('#view').onclick = async (e) => {
+      const inv = e.target.closest('[data-invite]');
+      if (inv) {
+        const x = list.find((v) => v.id === Number(inv.dataset.invite));
+        busy(inv, true, 'Sending…');
+        try {
+          const out = await api(`/admin/users/${x.id}/invite`, { method: 'POST', body: {} });
+          toast(out.status === 'sent' ? `Set-up email sent to ${out.deliveredTo}` : 'Email sending is not set up yet, so nothing was sent');
+        } catch (er) { toast(er.message, 'error'); }
+        busy(inv, false);
+        return;
+      }
       const del = e.target.closest('[data-del]');
       if (del) {
         const x = list.find((v) => v.id === Number(del.dataset.del));

@@ -6,6 +6,15 @@ const bcrypt = require('bcryptjs');
 const db = require('../src/db');
 const u = require('../src/util');
 const { createApp } = require('../src/app');
+const msg = require('../src/services/messaging');
+
+// No real email leaves these tests. By default the stand-in behaves like "no email provider set up";
+// a test can change mailer to act as a working or failing provider.
+const realSendEmail = msg.sendEmail;
+const sent = [];
+const logged = async (m) => { sent.push(m); return { id: 0, status: 'logged' }; };
+let mailer = logged;
+msg.sendEmail = (m) => mailer(m);
 
 const tag = crypto.randomBytes(4).toString('hex');
 const users = [];
@@ -13,6 +22,7 @@ let storeId;
 let app;
 let server;
 let url;
+let admin;
 
 async function client() {
   let cookie = '';
@@ -33,6 +43,9 @@ test.before(async () => {
   app = createApp();
   server = app.listen(0);
   url = `http://127.0.0.1:${server.address().port}/api`;
+  // One admin sign-in for the whole file keeps under the limit of 10 sign-ins per 15 minutes.
+  admin = await client();
+  assert.strictEqual((await admin('POST', '/auth/login', { email: `admin-${tag}@example.test`, password: 'admin-password-1' })).status, 200);
 });
 
 test('temporary passwords are random, readable and 14 characters', () => {
@@ -42,8 +55,6 @@ test('temporary passwords are random, readable and 14 characters', () => {
 });
 
 test('admin creates a user: the system picks the password and the new user can sign in with it', async () => {
-  const admin = await client();
-  assert.strictEqual((await admin('POST', '/auth/login', { email: `admin-${tag}@example.test`, password: 'admin-password-1' })).status, 200);
   const email = `owner-${tag}@example.test`;
   const res = await admin('POST', '/admin/users', { name: 'Owner', email, role: 'store_user', storeIds: [storeId], password: 'typed-by-a-person' });
   assert.strictEqual(res.status, 201);
@@ -58,8 +69,6 @@ test('admin creates a user: the system picks the password and the new user can s
 });
 
 test('delete: only corporate admins, never yourself, and the user is gone for good', async () => {
-  const admin = await client();
-  await admin('POST', '/auth/login', { email: `admin-${tag}@example.test`, password: 'admin-password-1' });
   const created = await (await admin('POST', '/admin/users', { name: 'To delete', email: `gone-${tag}@example.test`, role: 'store_user', storeIds: [storeId] })).json();
   users.push(created.id);
 
@@ -114,12 +123,73 @@ test('temporary password: must choose their own before anything else; other devi
   assert.strictEqual((await b('POST', '/auth/login', { email, password: 'Another-Password-2' })).status, 200);
 });
 
+test('set-up email: no password is shown, the link sets their password once, and a resend replaces the old link', async () => {
+  sent.length = 0;
+  mailer = async (m) => { sent.push(m); return { id: 0, status: 'sent' }; };
+  try {
+    const email = `invited-${tag}@example.test`;
+    const res = await admin('POST', '/admin/users', { name: 'Invited Owner', email, role: 'store_user', storeIds: [storeId] });
+    assert.strictEqual(res.status, 201);
+    const body = await res.json();
+    users.push(body.id);
+    assert.strictEqual(body.emailStatus, 'sent');
+    assert.strictEqual(body.password, undefined); // nothing secret goes back to the admin
+    assert.strictEqual(sent.length, 1);
+    assert.strictEqual(sent[0].to, email);
+    assert.strictEqual(sent[0].purpose, 'account_setup');
+    assert.doesNotMatch(sent[0].logText, /reset\.html/); // the link is not stored in the message log
+    const linkOf = (m) => new URL(m.text.match(/https?:\/\/\S+reset\.html\?\S+/)[0]).searchParams;
+    const first = linkOf(sent[0]);
+    assert.strictEqual(first.get('welcome'), '1');
+    const expiry = await db.one('SELECT TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(), expires_at) AS h FROM password_resets WHERE user_id=? AND used_at IS NULL', [body.id]);
+    assert.ok(expiry.h >= 71 && expiry.h <= 72);
+
+    // Resend: a new link, and the first one stops working.
+    assert.strictEqual((await admin('POST', `/admin/users/${body.id}/invite`)).status, 200);
+    assert.strictEqual(sent.length, 2);
+    const second = linkOf(sent[1]);
+    const anon = await client();
+    assert.strictEqual((await anon('POST', '/auth/reset', { token: first.get('t'), password: 'Chosen-Password-1' })).status, 400);
+    assert.strictEqual((await anon('POST', '/auth/reset', { token: second.get('t'), password: 'Chosen-Password-1' })).status, 200);
+    assert.strictEqual((await anon('POST', '/auth/reset', { token: second.get('t'), password: 'Chosen-Password-2' })).status, 400); // used once only
+
+    const row = await db.one('SELECT must_change_password FROM users WHERE id=?', [body.id]);
+    assert.strictEqual(Number(row.must_change_password), 0); // they chose their own; no forced change
+    assert.ok(await db.one("SELECT id FROM audit_log WHERE action='user.setup_email_sent' AND entity_id=?", [String(body.id)]));
+
+    // Only corporate admins can send it, and not to deactivated users or unknown ids.
+    await db.query('UPDATE users SET is_active=0 WHERE id=?', [body.id]);
+    assert.strictEqual((await admin('POST', `/admin/users/${body.id}/invite`)).status, 400);
+    assert.strictEqual((await admin('POST', '/admin/users/999999999/invite')).status, 404);
+    assert.strictEqual((await anon('POST', `/admin/users/${body.id}/invite`)).status, 401);
+  } finally {
+    mailer = logged;
+  }
+});
+
+test('set-up email failure: the user is still created and the admin gets a temporary password instead', async () => {
+  mailer = async () => { throw new Error('Resend HTTP 403'); };
+  try {
+    const res = await admin('POST', '/admin/users', { name: 'No Mail', email: `nomail-${tag}@example.test`, role: 'store_user', storeIds: [storeId] });
+    assert.strictEqual(res.status, 201);
+    const body = await res.json();
+    users.push(body.id);
+    assert.strictEqual(body.emailStatus, 'failed');
+    assert.match(body.emailError, /403/);
+    assert.match(body.password, /^\w{4}-\w{4}-\w{4}$/);
+    assert.strictEqual((await admin('POST', `/admin/users/${body.id}/invite`)).status, 502);
+  } finally {
+    mailer = logged;
+  }
+});
+
 test('admin-created users start with a temporary password', async () => {
   const row = await db.one('SELECT must_change_password FROM users WHERE email=?', [`owner-${tag}@example.test`]);
   assert.strictEqual(Number(row.must_change_password), 1);
 });
 
 test.after(async () => {
+  msg.sendEmail = realSendEmail;
   server.closeAllConnections();
   server.close();
   await app.locals.sessionStore.close();

@@ -9,7 +9,7 @@ const storetime = require('./storetime');
 
 async function bookingRow(bookingId) {
   return db.one(
-    `SELECT b.*, s.name AS store_name, s.address AS store_address, s.phone AS store_phone, s.email AS store_email, s.timezone,
+    `SELECT b.*, s.name AS store_name, s.address AS store_address, s.phone AS store_phone, s.email AS store_email, s.timezone, s.slug AS store_slug,
             p.name AS package_name, c.name AS organizer_name, c.email AS organizer_email, c.phone AS organizer_phone
      FROM bookings b JOIN stores s ON s.id=b.store_id JOIN packages p ON p.id=b.package_id
      LEFT JOIN contacts c ON c.id=b.organizer_contact_id WHERE b.id=?`, [bookingId]);
@@ -134,7 +134,7 @@ async function thankYou({ bookingId }) {
   const b = await bookingRow(bookingId);
   if (!b || !['confirmed', 'completed'].includes(b.status)) return;
   if (await waitForContactHours(b, 'notify.thank_you', { bookingId })) return;
-  const bookAgain = `${config.baseUrl}/book.html?store=${b.store_id}`;
+  const bookAgain = `${config.baseUrl}/s/${b.store_slug}`; // the store's own page, where packages are chosen
   const sends = [];
   if (b.organizer_email) {
     const lines = [

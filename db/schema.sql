@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS stores (
   gcal_refresh_token TEXT NULL,          -- encrypted with APP_SECRET
   gcal_connected_email VARCHAR(190) NULL,
   gcal_busy_blocks   TINYINT(1) NOT NULL DEFAULT 1, -- treat external Google busy time as unavailable
-  is_active          TINYINT(1) NOT NULL DEFAULT 1,
+  landing_headline   VARCHAR(150) NULL,   -- the store's own landing page (/s/<slug>)
+  landing_intro      TEXT NULL,
+  is_active         TINYINT(1) NOT NULL DEFAULT 1,
   created_at         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -83,7 +85,8 @@ CREATE TABLE IF NOT EXISTS users (
   email         VARCHAR(190) NOT NULL UNIQUE,
   name          VARCHAR(150) NOT NULL,
   password_hash VARCHAR(100) NOT NULL,
-  role          ENUM('corporate_admin','store_user') NOT NULL DEFAULT 'store_user',
+  -- corporate_admin = Zawadie super admin; viewer = sees every store's figures, can't change anything
+  role          ENUM('corporate_admin','store_user','viewer') NOT NULL DEFAULT 'store_user',
   is_active     TINYINT(1) NOT NULL DEFAULT 1,
   must_change_password TINYINT(1) NOT NULL DEFAULT 0, -- set while they still have a temporary password
   last_login_at DATETIME NULL,
@@ -120,6 +123,7 @@ CREATE TABLE IF NOT EXISTS contacts (
   name                 VARCHAR(150) NOT NULL,
   email                VARCHAR(190) NULL,
   phone                VARCHAR(40)  NULL,
+  birthday             DATE NULL,           -- the parent's own birthday (asked of party organizers)
   rewards_opt_in       TINYINT(1) NOT NULL DEFAULT 0,
   marketing_opt_in     TINYINT(1) NOT NULL DEFAULT 0,
   oneshop_customer_id  VARCHAR(100) NULL,

@@ -33,16 +33,63 @@
     return `You're invited to ${party.childName}'s birthday party at ${party.storeName} on ${fmtDate(party.date)} at ${fmtTime(party.start)}! Please RSVP here: ${party.shareLink}`;
   }
 
+  // ---- ready-made invitation templates, filled in with this party's details
+  const ordinal = (n) => { const v = n % 100; return n + (['th', 'st', 'nd', 'rd'][(v - 20) % 10] || ['th', 'st', 'nd', 'rd'][v] || 'th'); };
+  const TEMPLATES = {
+    sms: () => ({
+      body: `🎉 You're invited! Join us for ${party.childName}'s ${party.childAge ? ordinal(party.childAge) + ' ' : ''}birthday LEGO® building party at ${party.storeName} on ${fmtDate(party.date)} at ${fmtTime(party.start)}.${party.rsvpDeadline ? ` Please RSVP by ${fmtDate(party.rsvpDeadline, { month: 'short', day: 'numeric' })}` : ' Please RSVP'} here: ${party.shareLink}${party.organizerName ? ` - ${party.organizerName.split(' ')[0]}` : ''}`,
+    }),
+    email: () => ({
+      subject: `You're invited to ${party.childName}'s birthday party! 🎈`,
+      body: [
+        'Hi there!',
+        '',
+        `${party.childName} is ${party.childAge ? `turning ${party.childAge}` : 'having a birthday'} and we'd love for your family to celebrate with us at a LEGO® building party!`,
+        '',
+        `📅 When: ${fmtDate(party.date)}, ${fmtTime(party.start)} – ${fmtTime(party.end)}`,
+        `📍 Where: ${party.storeName}${party.storeAddress ? `, ${party.storeAddress}` : ''}`,
+        '',
+        `Please let us know if you can make it${party.rsvpDeadline ? ` by ${fmtDate(party.rsvpDeadline)}` : ''}. It only takes a moment: open the link, add your child's name and tap yes or no.`,
+        '',
+        `RSVP here: ${party.shareLink}`,
+        '',
+        'We hope to see you there!',
+        party.organizerName || '',
+      ].join('\n').trim(),
+    }),
+  };
+  let tpl = null; // 'sms' | 'email' | null
+  function showTemplate(kind, { reset = false } = {}) {
+    tpl = kind;
+    $$('#tplPick button').forEach((b) => b.classList.toggle('on', b.dataset.tpl === kind));
+    $('#tplBox').hidden = !kind;
+    if (!kind) return;
+    const t = TEMPLATES[kind]();
+    $('#tplSubjectRow').hidden = kind !== 'email';
+    $('#tplBodyLbl').textContent = kind === 'email' ? 'Email message' : 'Text message';
+    if (reset || $('#tplBody').dataset.kind !== kind) { $('#tplBody').value = t.body; $('#tplSubject').value = t.subject || ''; $('#tplBody').dataset.kind = kind; }
+    $('#tplBody').rows = kind === 'email' ? 13 : 5;
+    $('#tplSend').textContent = kind === 'email' ? 'Open in my email app' : 'Open in Messages';
+    updateTemplateLink();
+  }
+  function updateTemplateLink() {
+    if (!tpl) return;
+    const body = $('#tplBody').value;
+    $('#tplSend').href = tpl === 'email'
+      ? `mailto:?subject=${encodeURIComponent($('#tplSubject').value)}&body=${encodeURIComponent(body)}`
+      : `sms:?&body=${encodeURIComponent(body)}`;
+    $('#tplHint').textContent = tpl === 'sms'
+      ? `${body.length} characters${body.length > 160 ? ' (may arrive as more than one text)' : ''}. Choose who gets it in your messaging app.`
+      : "Add your guests' email addresses in your email app. Tip: put them in BCC to keep addresses private.";
+  }
+
   function renderShare() {
     const ready = party.status === 'confirmed' && party.shareLink;
     $('#shareWait').hidden = ready || !['hold', 'pending_payment'].includes(party.status);
     $('#shareUrl').value = party.shareLink || '';
-    $$('#addCard .share-box button, #addCard .share-row a, #addCard .share-row button').forEach((el) => { el.classList.toggle('disabled', !ready); el.setAttribute('aria-disabled', String(!ready)); });
-    if (!ready) return;
-    const text = shareText();
-    $('#shareSms').href = `sms:?&body=${encodeURIComponent(text)}`;
-    $('#shareWa').href = `https://wa.me/?text=${encodeURIComponent(text)}`;
-    $('#shareMail').href = `mailto:?subject=${encodeURIComponent(`You're invited: ${party.childName}'s birthday party`)}&body=${encodeURIComponent(text)}`;
+    $$('#addCard .share-box button, #addCard .share-row a, #addCard .share-row button, #tplPick button').forEach((el) => { el.classList.toggle('disabled', !ready); el.setAttribute('aria-disabled', String(!ready)); });
+    if (!ready) { showTemplate(null); return; }
+    $('#shareWa').href = `https://wa.me/?text=${encodeURIComponent(shareText())}`;
     $('#nativeShare').hidden = !navigator.share;
   }
 
@@ -129,6 +176,18 @@
     try { await navigator.share({ title: `${party.childName}'s birthday party`, text: shareText().replace(party.shareLink, '').trim(), url: party.shareLink }); } catch (_) { /* cancelled */ }
   });
   $$('#addCard .share-row a').forEach((a) => a.addEventListener('click', (e) => { if (!shareReady()) e.preventDefault(); }));
+  $('#tplPick').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tpl]'); if (!b || !shareReady()) return;
+    showTemplate(tpl === b.dataset.tpl ? null : b.dataset.tpl);
+  });
+  $('#tplBody').addEventListener('input', updateTemplateLink);
+  $('#tplSubject').addEventListener('input', updateTemplateLink);
+  $('#tplReset').addEventListener('click', () => showTemplate(tpl, { reset: true }));
+  $('#tplCopy').addEventListener('click', async () => {
+    const text = tpl === 'email' ? `${$('#tplSubject').value}\n\n${$('#tplBody').value}` : $('#tplBody').value;
+    try { await navigator.clipboard.writeText(text); toast('Message copied. Paste it into a text, chat or email.'); }
+    catch (_) { $('#tplBody').select(); toast('Press Ctrl+C (or ⌘C) to copy'); }
+  });
 
   // ---- guest list
   $('#tabs').addEventListener('click', (e) => {
@@ -159,11 +218,12 @@
     e.preventDefault();
     const f = e.target, err = $('#addError'); err.hidden = true;
     const childName = f.childName.value.trim();
+    const parentName = f.parentName.value.trim();
     const contact = splitContact(f.contact.value);
     if (!childName) { err.textContent = "Add the child's first name."; err.hidden = false; f.childName.focus(); return; }
     if (!contact) { err.textContent = "Add the parent's mobile number (10 digits) or email."; err.hidden = false; f.contact.focus(); return; }
     busy($('#addSubmit'), true, 'Sending…');
-    try { await addGuests([{ childName, ...contact }]); f.reset(); f.childName.focus(); }
+    try { await addGuests([{ childName, parentName, ...contact }]); f.reset(); f.childName.focus(); }
     catch (e2) { err.textContent = e2.message; err.hidden = false; }
     busy($('#addSubmit'), false);
   });

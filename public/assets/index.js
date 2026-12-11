@@ -5,12 +5,12 @@
   try {
     const stores = await api('/public/stores');
     el.innerHTML = stores.length ? stores.map((s) => `
-      <a class="store-card" href="/book.html?store=${s.id}">
+      <a class="store-card" href="/s/${encodeURIComponent(s.slug)}">
         <div class="top">
           <span class="pin">${pin}</span>
           <div><h3>${esc(s.name)}</h3><p>${esc(s.address || '')}</p>${s.phone ? `<p>${esc(s.phone)}</p>` : ''}</div>
         </div>
-        <span class="btn block">See packages &amp; dates →</span>
+        <span class="btn block">Visit store page →</span>
       </a>`).join('') : '<div class="card empty" style="grid-column:1/-1">No stores are taking bookings right now. Please check back soon.</div>';
   } catch (e) {
     el.innerHTML = `<div class="notice error" style="grid-column:1/-1">${esc(e.message)}</div>`;

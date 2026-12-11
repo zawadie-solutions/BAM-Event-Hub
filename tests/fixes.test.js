@@ -23,7 +23,7 @@ async function makeStore({ tz = 'America/New_York', cap = 2 } = {}) {
   return { storeId: s.insertId, packageId: p.insertId, tz };
 }
 const staff = { id: null };
-const base = (ids, date, start = '12:00') => ({ storeId: ids.storeId, packageId: ids.packageId, date, start, organizerName: 'Pat', organizerEmail: 'pat@example.com', organizerPhone: '5550101111', childName: 'Kid', expectedGuests: 10 });
+const base = (ids, date, start = '12:00') => ({ storeId: ids.storeId, packageId: ids.packageId, date, start, organizerName: 'Pat', organizerEmail: 'pat@example.com', organizerPhone: '5550101111', organizerBirthday: '1988-04-12', childName: 'Kid', expectedGuests: 10 });
 
 test.before(async () => {
   const [r] = await db.pool.query("INSERT INTO users (email, name, password_hash, role) VALUES (?, 'Fix Tester', ?, 'corporate_admin')", [`fix-${Date.now()}@example.test`, await bcrypt.hash('original-password-1', 4)]);

@@ -27,16 +27,16 @@ async function upsert(conn, c, meta = {}) {
     id = existing.id;
     const nextStatus = existing.oneshop_status === 'synced' && status === 'pending' ? 'pending' : status;
     await conn.query(
-      `UPDATE contacts SET name=?, email=?, phone=?, rewards_opt_in=?, marketing_opt_in=?,
+      `UPDATE contacts SET name=?, email=?, phone=?, birthday=COALESCE(?, birthday), rewards_opt_in=?, marketing_opt_in=?,
          oneshop_status=IF(oneshop_status='synced' AND ?='not_eligible','synced',?)
        WHERE id=?`,
-      [c.name, c.email, c.phone, c.rewardsOptIn ? 1 : 0, c.marketingOptIn ? 1 : 0, nextStatus, nextStatus, id]
+      [c.name, c.email, c.phone, c.birthday || null, c.rewardsOptIn ? 1 : 0, c.marketingOptIn ? 1 : 0, nextStatus, nextStatus, id]
     );
   } else {
     const [ins] = await conn.query(
-      `INSERT INTO contacts (store_id, booking_id, role, name, email, phone, rewards_opt_in, marketing_opt_in, oneshop_status)
-       VALUES (?,?,?,?,?,?,?,?,?)`,
-      [c.storeId, c.bookingId, c.role, c.name, c.email, c.phone, c.rewardsOptIn ? 1 : 0, c.marketingOptIn ? 1 : 0, status]
+      `INSERT INTO contacts (store_id, booking_id, role, name, email, phone, birthday, rewards_opt_in, marketing_opt_in, oneshop_status)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [c.storeId, c.bookingId, c.role, c.name, c.email, c.phone, c.birthday || null, c.rewardsOptIn ? 1 : 0, c.marketingOptIn ? 1 : 0, status]
     );
     id = ins.insertId;
   }

@@ -181,7 +181,7 @@ r.get('/admin/stores/:id', async (req, res) => {
   if (!s) throw new u.HttpError(404, 'Store not found');
   const { gcal_refresh_token, ...safe } = s;
   res.json({
-    ...safe, gcal_connected: !!gcal_refresh_token, payments_ready: payments.storeReady(s), payments_mode: config.payments.mode,
+    ...safe, gcal_connected: !!gcal_refresh_token, landing_url: `${config.baseUrl}/s/${s.slug}`, payments_ready: payments.storeReady(s), payments_mode: config.payments.mode,
     hours: await db.query('SELECT weekday, TIME_FORMAT(open_time, "%H:%i") AS open_time, TIME_FORMAT(close_time, "%H:%i") AS close_time FROM store_hours WHERE store_id=? ORDER BY weekday', [id]),
     blackouts: await db.query('SELECT id, date, reason FROM store_blackouts WHERE store_id=? AND date >= CURDATE() ORDER BY date', [id]),
     packages: await db.query('SELECT * FROM packages WHERE store_id=? AND deleted_at IS NULL ORDER BY sort_order, price_cents', [id]),
@@ -204,6 +204,9 @@ function storeFields(body) {
     payment_mode: body.payment_mode === 'full' ? 'full' : 'deposit',
     gcal_busy_blocks: body.gcal_busy_blocks ? 1 : 0,
     one_party_per_day: body.one_party_per_day ? 1 : 0,
+    // The landing page text is saved from its own card, so leave it alone when it isn't sent.
+    ...(body.landing_headline !== undefined ? { landing_headline: u.str(body.landing_headline, { max: 150, name: 'Headline' }) } : {}),
+    ...(body.landing_intro !== undefined ? { landing_intro: u.str(body.landing_intro, { max: 2000, name: 'Introduction' }) } : {}),
   };
 }
 
@@ -249,6 +252,19 @@ r.put('/admin/stores/:id', async (req, res) => {
     jobs.kick(jobIds);
   }
   await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'store.updated', entity: 'store', entityId: id, details: f });
+  res.json({ ok: true });
+});
+
+// The store's own landing page text (/s/<slug>). Empty fields fall back to the standard wording.
+r.put('/admin/stores/:id/landing', async (req, res) => {
+  const id = u.int(req.params.id, { min: 1 });
+  assertStore(req.user, id);
+  const f = {
+    landing_headline: u.str(req.body.landing_headline, { max: 150, name: 'Headline' }),
+    landing_intro: u.str(req.body.landing_intro, { max: 2000, name: 'Introduction' }),
+  };
+  await db.pool.query('UPDATE stores SET ? WHERE id=?', [f, id]);
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'store.landing_updated', entity: 'store', entityId: id });
   res.json({ ok: true });
 });
 
@@ -427,7 +443,7 @@ r.get('/admin/bookings/:id', async (req, res) => {
   const b = await db.one(
     `SELECT b.*, TIME_FORMAT(b.start_time,'%H:%i') AS start_time, TIME_FORMAT(b.end_time,'%H:%i') AS end_time,
             s.name AS store_name, p.name AS package_name, c.name AS organizer_name, c.email AS organizer_email, c.phone AS organizer_phone,
-            c.rewards_opt_in AS organizer_rewards, c.oneshop_status AS organizer_oneshop
+            DATE_FORMAT(c.birthday, '%Y-%m-%d') AS organizer_birthday, c.rewards_opt_in AS organizer_rewards, c.oneshop_status AS organizer_oneshop
      FROM bookings b JOIN stores s ON s.id=b.store_id JOIN packages p ON p.id=b.package_id LEFT JOIN contacts c ON c.id=b.organizer_contact_id WHERE b.id=?`, [b0.id]);
   delete b.manage_token;
   const guests = await db.query(
@@ -437,7 +453,8 @@ r.get('/admin/bookings/:id', async (req, res) => {
   res.json({
     booking: b, counts: await rsvp.counts(b.id), guests,
     messages: await db.query('SELECT channel, purpose, recipient, subject, status, error, created_at, sent_at FROM messages WHERE booking_id=? ORDER BY id DESC LIMIT 100', [b.id]),
-    partyLink: `${config.baseUrl}/party.html?b=${b0.manage_token}`,
+    // The parent's private link lets anyone holding it manage the guest list: not for read-only viewers.
+    partyLink: req.user.role === 'viewer' ? null : `${config.baseUrl}/party.html?b=${b0.manage_token}`,
     shareLink: b0.share_token ? `${config.baseUrl}/rsvp.html?p=${b0.share_token}` : null,
   });
 });
@@ -576,6 +593,34 @@ r.get('/admin/reports/parties.csv', async (req, res) => {
   ]));
 });
 
+// Printable PDF report for the same filters as the Reports page.
+r.get('/admin/reports/report.pdf', async (req, res) => {
+  const ids = inList(storeFilter(req));
+  // Without a range: the last 90 days.
+  const to = u.isDate(req.query.to) ? req.query.to : new Date().toISOString().slice(0, 10);
+  const from = u.isDate(req.query.from) ? req.query.from : u.addDays(to, -90);
+  if (from > to) throw new u.HttpError(400, 'The start date is after the end date');
+  const [s, a, names] = await Promise.all([
+    summary({ user: req.user, query: { ...req.query, from, to } }),
+    oneshop.attribution({ storeIds: ids, from, to }),
+    db.query('SELECT name FROM stores WHERE id IN (?) ORDER BY name', [ids]),
+  ]);
+  // Super admin / viewer across the network: "All stores (N)". A store owner: their own store names.
+  const network = req.user.role !== 'store_user' && !req.query.storeId;
+  const short = (n) => n.replace(/^Bricks & Minifigs /, '');
+  const scope = names.length === 1 ? names[0].name
+    : network ? `All stores (${names.length})` : `Bricks & Minifigs ${names.map((x) => short(x.name)).join(', ')}`;
+  const pdf = await require('../services/report').build({
+    scope, from, to, generatedBy: req.user.name, summary: s, attribution: a,
+  });
+  const slug = names.length === 1 ? names[0].name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : network ? 'all-stores' : 'my-stores';
+  await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'report.pdf_downloaded', entity: 'report', details: { storeIds: ids, from, to } });
+  res.set('Content-Type', 'application/pdf');
+  res.set('Content-Disposition', `attachment; filename="bam-report-${slug}-${from}-to-${to}.pdf"`);
+  res.set('Cache-Control', 'no-store');
+  res.send(pdf);
+});
+
 // ------------------------------------------------------------------ integration health
 r.get('/admin/integrations', requireCorporate, async (_req, res) => {
   res.json({
@@ -616,6 +661,10 @@ r.post('/admin/integrations/test-email', requireCorporate, async (req, res) => {
 });
 
 // ------------------------------------------------------------------ users (corporate)
+// corporate_admin = Zawadie super admin · store_user = store owner / staff (their stores only)
+// viewer = sees every store's figures and reports, read-only
+const ROLES = ['corporate_admin', 'store_user', 'viewer'];
+const roleOf = (v) => (ROLES.includes(v) ? v : 'store_user');
 r.get('/admin/users', requireCorporate, async (_req, res) => {
   const users = await db.query('SELECT id, email, name, role, is_active, last_login_at FROM users ORDER BY name');
   const links = await db.query('SELECT user_id, store_id FROM user_stores');
@@ -625,11 +674,12 @@ r.get('/admin/users', requireCorporate, async (_req, res) => {
 r.post('/admin/users', requireCorporate, async (req, res) => {
   const email = u.email(req.body.email, { required: true });
   const name = u.str(req.body.name, { required: true, name: 'Name', max: 150 });
-  const role = req.body.role === 'corporate_admin' ? 'corporate_admin' : 'store_user';
+  const role = roleOf(req.body.role);
   // The new user gets an email with a one-time link to choose their own password. The system
   // also picks a temporary password, shown to the admin only if that email could not be sent.
   const password = u.tempPassword();
-  const storeIds = (Array.isArray(req.body.storeIds) ? req.body.storeIds : []).map((x) => u.int(x, { min: 1 }));
+  // Super admins and viewers see every store, so only store owners are linked to stores.
+  const storeIds = role !== 'store_user' ? [] : (Array.isArray(req.body.storeIds) ? req.body.storeIds : []).map((x) => u.int(x, { min: 1 }));
   const id = await db.tx(async (conn) => {
     const [ins] = await conn.query('INSERT INTO users (email, name, password_hash, role, must_change_password) VALUES (?,?,?,?,1)', [email, name, await bcrypt.hash(password, 12), role]);
     if (storeIds.length) await conn.query('INSERT INTO user_stores (user_id, store_id) VALUES ?', [storeIds.map((s) => [ins.insertId, s])]);
@@ -700,14 +750,14 @@ r.put('/admin/users/:id', requireCorporate, async (req, res) => {
   const id = u.int(req.params.id, { min: 1 });
   const f = {};
   if (req.body.name !== undefined) f.name = u.str(req.body.name, { required: true, max: 150 });
-  if (req.body.role !== undefined) f.role = req.body.role === 'corporate_admin' ? 'corporate_admin' : 'store_user';
+  if (req.body.role !== undefined) f.role = roleOf(req.body.role);
   if (req.body.is_active !== undefined) f.is_active = req.body.is_active ? 1 : 0;
   if (req.body.password) {
     if (String(req.body.password).length < 10) throw new u.HttpError(400, 'Password must be at least 10 characters');
     f.password_hash = await bcrypt.hash(String(req.body.password), 12);
     f.must_change_password = 1; // a password set by an admin is temporary
   }
-  if (id === req.user.id && (f.is_active === 0 || f.role === 'store_user')) throw new u.HttpError(400, 'You cannot remove your own admin access');
+  if (id === req.user.id && (f.is_active === 0 || (f.role && f.role !== 'corporate_admin'))) throw new u.HttpError(400, 'You cannot remove your own admin access');
   await db.tx(async (conn) => {
     if (Object.keys(f).length) await conn.query('UPDATE users SET ? WHERE id=?', [f, id]);
     if (Array.isArray(req.body.storeIds)) {

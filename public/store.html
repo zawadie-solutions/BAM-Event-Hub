@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Birthday Parties · Bricks &amp; Minifigs Events Hub</title>
+  <meta name="description" content="Book a LEGO® building birthday party at your local Bricks & Minifigs store.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:ital,wght@0,500;0,600;0,700;0,800;1,600;1,700;1,800&display=swap">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div class="site-head">
+    <div class="container">
+      <header class="topbar">
+        <a class="brand" href="/"><img class="logo-img" src="/assets/logo.png" alt="Bricks &amp; Minifigs" width="151" height="44"> <span class="brand-sub">Events Hub</span></a>
+        <nav class="topnav" aria-label="Main">
+          <a href="#packages">Packages</a>
+          <a href="#visit">Visit us</a>
+          <a class="btn sm bookLink" href="#">Book a party</a>
+        </nav>
+      </header>
+    </div>
+  </div>
+
+  <main id="page">
+    <section class="hero">
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <span class="eyebrow" id="eyebrow">🎂 Birthday parties</span>
+          <h1 class="display" id="headline">Loading…</h1>
+          <p class="lead" id="intro"></p>
+          <div class="hero-actions">
+            <a class="btn lg bookLink" href="#">See open dates &amp; book</a>
+            <a class="btn lg light" href="#packages">Party packages</a>
+          </div>
+          <ul class="hero-points">
+            <li><span class="tick">✓</span>Live availability</li>
+            <li><span class="tick">✓</span>Secure online payment</li>
+            <li><span class="tick">✓</span>Text &amp; email invites</li>
+          </ul>
+        </div>
+        <div class="hero-media">
+          <img class="hero-photo" src="/assets/img/party-cake.jpg" alt="Kids and parents smiling around a birthday cake at a Bricks & Minifigs party" width="952" height="751" fetchpriority="high">
+          <div class="float-card a">
+            <span class="ico">📍</span>
+            <div><b id="floatName"></b><small id="floatAddr"></small></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="container" id="closedNote" hidden style="margin-top:24px"></div>
+
+    <section class="section" id="packages">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">Party packages</h2>
+          <p id="pkgIntro">Pick the package that fits your crew, then choose your date and time.</p>
+        </div>
+        <div class="pkg-grid" id="pkgList"><div class="loading">Loading…</div></div>
+      </div>
+    </section>
+
+    <section class="section band-navy">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">Booking takes about five minutes</h2>
+          <p>No phone tag, no paper invitations. Everything for your party lives in one place.</p>
+        </div>
+        <div class="how-grid">
+          <div class="how-card c-yellow"><div class="brick-num c-yellow">1</div><h3>Choose a package</h3><p>Pick the party that fits your crew and how many kids you're inviting.</p></div>
+          <div class="how-card c-red"><div class="brick-num c-red">2</div><h3>Pick a date &amp; time</h3><p>Only times that are really open are shown, so there's no back-and-forth.</p></div>
+          <div class="how-card c-sky"><div class="brick-num c-sky">3</div><h3>Lock it in online</h3><p>Pay securely to confirm. Your time is held for you while you check out.</p></div>
+          <div class="how-card c-navy"><div class="brick-num c-navy">4</div><h3>Invite &amp; track RSVPs</h3><p>Invite guests by text or email and see who's coming from your party page.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section bg-white" id="visit">
+      <div class="container">
+        <div class="grid grid-2" style="align-items:start">
+          <div class="card stack-sm">
+            <h2>Visit us</h2>
+            <p id="addr" class="muted"></p>
+            <p id="phone"></p>
+            <p id="email"></p>
+            <div class="row"><a class="btn secondary sm" id="mapLink" href="#" target="_blank" rel="noopener">Get directions</a></div>
+          </div>
+          <div class="card stack-sm">
+            <h2>Party hours</h2>
+            <div class="list" id="hours"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section tight">
+      <div class="container cta-wrap">
+        <div class="cta">
+          <div><h2>Ready to build the best birthday yet?</h2><p>Open dates go fast on weekends. Grab yours today.</p></div>
+          <a class="btn lg yellow bookLink" href="#">Book a party</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-foot">
+    <div class="container">
+      <div class="cols">
+        <div>
+          <span class="logo-chip"><img src="/assets/logo.png" alt="Bricks &amp; Minifigs" width="124" height="36" style="display:block;height:36px;width:auto"></span>
+          <p style="margin-top:12px;max-width:340px">Birthday parties and events at your local Bricks &amp; Minifigs store.</p>
+        </div>
+        <nav aria-label="Footer">
+          <a href="/">All stores</a>
+          <a href="/privacy.html">Privacy</a>
+          <a href="/terms.html">Terms</a>
+          <a href="/admin/">Store sign in</a>
+        </nav>
+      </div>
+      <p class="legal">LEGO® is a trademark of the LEGO Group of companies, which does not sponsor, authorize or endorse this site.</p>
+    </div>
+  </footer>
+  <script src="/assets/common.js"></script>
+  <script src="/assets/store.js"></script>
+</body>
+</html>

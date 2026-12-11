@@ -7,7 +7,7 @@ const MySQLStore = require('express-mysql-session')(session);
 const config = require('./config');
 const db = require('./db');
 require('./services/handlers'); // register background job handlers
-const { loadUser, requireJson, requireOwnPassword } = require('./middleware/auth');
+const { loadUser, requireJson, requireOwnPassword, viewerReadOnly } = require('./middleware/auth');
 const { HttpError } = require('./util');
 
 // Changes on every deploy/restart (or set ASSET_VERSION explicitly, e.g. to the git commit).
@@ -55,6 +55,7 @@ function createApp() {
   app.use('/api', loadUser);
   app.use('/api/public', require('./routes/public'));
   app.use('/api', requireOwnPassword);
+  app.use('/api', viewerReadOnly);
   app.use('/api', require('./routes/admin'));
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
 
@@ -67,7 +68,8 @@ function createApp() {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     let p;
     try { p = decodeURIComponent(req.path); } catch (_) { return next(); }
-    if (p.endsWith('/')) p += 'index.html';
+    if (/^\/s\/[a-z0-9-]+\/?$/.test(p)) p = '/store.html'; // each store's own landing page
+    else if (p.endsWith('/')) p += 'index.html';
     else if (!path.extname(p)) p += '.html';
     if (!p.endsWith('.html')) return next();
     const file = path.join(PUBLIC, p);

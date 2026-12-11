@@ -22,7 +22,7 @@ async function makeStore(maxConcurrent, { onePerDay = 0 } = {}) {
 const futureDate = u.addDays(new Date().toISOString().slice(0, 10), 10);
 const input = (ids, i, start = '12:00') => ({
   storeId: ids.storeId, packageId: ids.packageId, date: futureDate, start,
-  organizerName: `Parent ${i}`, organizerEmail: `parent${i}@example.com`, organizerPhone: '555-010-' + String(1000 + i),
+  organizerName: `Parent ${i}`, organizerEmail: `parent${i}@example.com`, organizerPhone: '555-010-' + String(1000 + i), organizerBirthday: '1988-04-12',
   childName: 'Kid', expectedGuests: 12, rewardsOptIn: i % 2 === 0,
 });
 

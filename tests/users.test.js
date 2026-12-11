@@ -77,7 +77,7 @@ test('delete: only corporate admins, never yourself, and the user is gone for go
   await db.query('UPDATE users SET must_change_password=0 WHERE id=?', [created.id]); // as if they chose their own
   const denied = await owner('DELETE', `/admin/users/${users[0]}`);
   assert.strictEqual(denied.status, 403); // store owners can't delete
-  assert.strictEqual((await denied.json()).error, 'Corporate administrators only');
+  assert.strictEqual((await denied.json()).error, 'Super administrators only');
   assert.strictEqual((await admin('DELETE', `/admin/users/${users[0]}`)).status, 400); // not your own account
   assert.strictEqual((await admin('DELETE', '/admin/users/999999999')).status, 404);
 

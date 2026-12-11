@@ -25,6 +25,19 @@ function rsvpDeadline(store, date) {
   return d < tomorrow ? (tomorrow < date ? tomorrow : date) : d;
 }
 
+// The parent's own birthday (YYYY-MM-DD). Required when a parent books online; optional for staff.
+function parentBirthday(v, { required }) {
+  const s = String(v || '').trim();
+  if (!s) {
+    if (required) throw new u.HttpError(400, 'Please add your birthday');
+    return null;
+  }
+  if (!u.isDate(s)) throw new u.HttpError(400, 'Your birthday is not a valid date');
+  const today = new Date().toISOString().slice(0, 10);
+  if (s > today || s < '1900-01-01') throw new u.HttpError(400, 'Your birthday is not a valid date');
+  return s;
+}
+
 async function lockStore(conn, storeId) {
   const [[store]] = await conn.query('SELECT * FROM stores WHERE id=? AND is_active=1 FOR UPDATE', [storeId]);
   if (!store) throw new u.HttpError(404, 'Store not found');
@@ -55,11 +68,13 @@ async function create(input, { staffUser = null } = {}) {
     name: u.str(input.organizerName, { required: true, name: 'Your name', max: 150 }),
     email: u.email(input.organizerEmail, { required: true, name: 'Email' }),
     phone: u.phone(input.organizerPhone, { required: true, name: 'Mobile phone' }),
+    birthday: parentBirthday(input.organizerBirthday, { required: !staffUser }),
     rewardsOptIn: !!input.rewardsOptIn,
     marketingOptIn: !!input.marketingOptIn,
   };
   const childName = u.str(input.childName, { required: true, name: "Birthday child's first name", max: 100 });
-  const childAge = input.childAge ? u.int(input.childAge, { min: 1, max: 18, name: 'Age' }) : null;
+  // Any age: parties are not only for kids. The parent types the age they are celebrating.
+  const childAge = input.childAge ? u.int(input.childAge, { min: 1, max: 120, name: 'Age' }) : null;
   const notes = u.str(input.notes, { max: 2000 });
 
   const result = await db.tx(async (conn) => {

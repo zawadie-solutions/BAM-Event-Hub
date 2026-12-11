@@ -27,38 +27,66 @@
       <p id="where" style="font-size:14px"></p>
     </div>
 
-    <section class="card stack-sm" id="addCard">
-      <h2>Invite guests</h2>
-      <p class="muted" style="font-size:14px;margin-top:-2px" id="shareIntro">Send this link to your guests (in your group chat, by text or by email). Each family opens it, enters their child's name and says yes or no, and they show up in your list below.</p>
-      <div id="shareWait" class="notice warn" hidden>Your RSVP link is ready to use once payment is confirmed.</div>
-      <div class="share-box">
-        <input id="shareUrl" type="text" readonly aria-label="Your party RSVP link">
-        <button type="button" class="btn" id="copyShare">Copy link</button>
+    <section class="card stack" id="addCard">
+      <div>
+        <h2>Invite guests</h2>
+        <p class="muted" style="font-size:14px;margin-top:2px">Start by adding your guests below. You can also share your party link or send a ready-made text or email.</p>
       </div>
-      <div class="row share-row">
-        <button type="button" class="btn secondary sm" id="nativeShare" hidden>Share…</button>
-        <a class="btn ghost sm" id="shareSms" href="#">💬 Text</a>
-        <a class="btn ghost sm" id="shareWa" href="#" target="_blank" rel="noopener">WhatsApp</a>
-        <a class="btn ghost sm" id="shareMail" href="#">✉️ Email</a>
-      </div>
+      <div id="shareWait" class="notice warn" hidden>Invitations go out once your payment is confirmed. You can already add guests.</div>
 
-      <details class="quick-add" id="quickAdd">
-        <summary>Or send a personal invitation to one family</summary>
-        <form id="addForm" class="stack-sm" novalidate style="margin-top:12px">
-          <div class="quick-row">
-            <input type="text" name="childName" maxlength="100" placeholder="Child's first name" aria-label="Child's first name" autocomplete="off">
-            <input type="text" name="contact" placeholder="Parent's mobile or email" aria-label="Parent's mobile or email" autocomplete="off">
+      <!-- Option 1: fill in each guest's details (we send them their own invitation) -->
+      <div class="invite-opt primary">
+        <div class="opt-head"><span class="opt-num">1</span><div><h3>Add a guest</h3><p class="muted">Fill in their details and we send them a personal invitation by text or email.</p></div></div>
+        <form id="addForm" class="stack-sm" novalidate>
+          <div class="grid grid-2" style="gap:10px">
+            <div class="field" style="margin:0"><label for="gChild">Child's first name</label><input id="gChild" type="text" name="childName" maxlength="100" autocomplete="off"></div>
+            <div class="field" style="margin:0"><label for="gParent">Parent's name <span class="faint">(optional)</span></label><input id="gParent" type="text" name="parentName" maxlength="150" autocomplete="off"></div>
+          </div>
+          <div class="field" style="margin:0"><label for="gContact">Parent's mobile or email</label><input id="gContact" type="text" name="contact" autocomplete="off" placeholder="(555) 555-0123 or name@example.com"></div>
+          <div id="addError" class="notice error" hidden></div>
+          <div class="row between">
+            <button type="button" class="link-btn" id="pasteToggle">Have a list? Paste it instead</button>
             <button type="submit" class="btn" id="addSubmit">Send invite</button>
           </div>
-          <div id="addError" class="notice error" hidden></div>
-          <button type="button" class="link-btn" id="pasteToggle">Have a list? Paste it instead</button>
           <div id="pasteBox" class="stack-sm" hidden>
             <label for="pasteText">One child per line, then the parent's mobile and/or email (you can copy straight from a spreadsheet or your notes).</label>
             <textarea id="pasteText" rows="5" placeholder="Leo, (555) 010-2201&#10;Ava, ava.dad@example.com"></textarea>
             <div class="row"><button type="button" class="btn secondary sm" id="pasteApply">Send these invitations</button><span class="hint" id="pasteHint"></span></div>
           </div>
         </form>
-      </details>
+      </div>
+
+      <!-- Option 2: copy the party link -->
+      <div class="invite-opt">
+        <div class="opt-head"><span class="opt-num">2</span><div><h3>Copy your party link</h3><p class="muted">Paste it in a group chat. Each family opens it, adds their child's name and says yes or no.</p></div></div>
+        <div class="share-box">
+          <input id="shareUrl" type="text" readonly aria-label="Your party RSVP link">
+          <button type="button" class="btn secondary" id="copyShare">Copy link</button>
+        </div>
+      </div>
+
+      <!-- Option 3: ready-made invitation messages -->
+      <div class="invite-opt">
+        <div class="opt-head"><span class="opt-num">3</span><div><h3>Send a ready-made invitation</h3><p class="muted">Pick a template. We fill in the party details for you; change the words if you like, then send it from your phone or email.</p></div></div>
+        <div class="tpl-pick" id="tplPick">
+          <button type="button" data-tpl="sms"><span class="ico">💬</span><b>Text message</b><small>Short invite for SMS</small></button>
+          <button type="button" data-tpl="email"><span class="ico">✉️</span><b>Email</b><small>Full invite with subject</small></button>
+        </div>
+        <div id="tplBox" class="stack-sm" hidden>
+          <div class="field" style="margin:0" id="tplSubjectRow"><label for="tplSubject">Subject</label><input id="tplSubject" type="text"></div>
+          <div class="field" style="margin:0"><label for="tplBody" id="tplBodyLbl">Message</label><textarea id="tplBody" rows="6"></textarea><div class="hint" id="tplHint"></div></div>
+          <div class="row" style="gap:8px">
+            <a class="btn" id="tplSend" href="#">Open in Messages</a>
+            <button type="button" class="btn secondary" id="tplCopy">Copy message</button>
+            <button type="button" class="btn ghost sm" id="tplReset">Reset template</button>
+          </div>
+        </div>
+        <div class="row share-row" style="margin-top:4px">
+          <span class="muted" style="font-size:13px">Other ways:</span>
+          <button type="button" class="btn ghost sm" id="nativeShare" hidden>Share…</button>
+          <a class="btn ghost sm" id="shareWa" href="#" target="_blank" rel="noopener">WhatsApp</a>
+        </div>
+      </div>
     </section>
 
     <section class="card" id="rsvps">

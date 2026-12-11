@@ -34,9 +34,9 @@
         </div>
 
         <div class="card stack-sm" id="pkgCard">
-          <h2>Choose a package</h2>
-          <div id="packages" class="stack-sm"><div class="loading">Loading…</div></div>
-          <div class="field" style="margin-top:14px">
+          <h2>Your package</h2>
+          <div id="packages" class="chosen-pkg"><div class="loading">Loading…</div></div>
+          <div class="field" style="margin-top:8px">
             <label for="guests">How many kids are you planning to invite?</label>
             <input id="guests" type="number" min="1" inputmode="numeric">
             <div class="hint" id="guestHint"></div>
@@ -63,13 +63,26 @@
 
         <form class="card" id="detailsForm" novalidate>
           <h2 style="margin-bottom:14px">Your details</h2>
+          <h3 style="margin-bottom:8px">The birthday child</h3>
           <div class="grid grid-2">
             <div class="field"><label for="childName">Birthday child's first name</label><input id="childName" type="text" required maxlength="100" autocomplete="off"></div>
-            <div class="field"><label for="childAge">Turning (age)</label><input id="childAge" type="number" min="1" max="18" inputmode="numeric"></div>
-            <div class="field"><label for="orgName">Your name (parent / guardian)</label><input id="orgName" type="text" required maxlength="150" autocomplete="name"></div>
+            <div class="field"><label for="childAge">Turning (age)</label><input id="childAge" type="number" min="1" inputmode="numeric" placeholder="Any age"></div>
+          </div>
+          <h3 style="margin:6px 0 8px">You (parent / guardian)</h3>
+          <div class="grid grid-2">
+            <div class="field"><label for="orgName">Your name</label><input id="orgName" type="text" required maxlength="150" autocomplete="name"></div>
             <div class="field"><label for="orgPhone">Mobile phone</label><input id="orgPhone" type="tel" required autocomplete="tel" placeholder="(555) 555-0123"></div>
           </div>
           <div class="field"><label for="orgEmail">Email</label><input id="orgEmail" type="email" required autocomplete="email"></div>
+          <div class="card stack-sm bday-card" style="background:var(--yellow-50);box-shadow:none;margin:4px 0 16px">
+            <h3>🎂 Your birthday</h3>
+            <p class="muted" style="font-size:13.5px;margin:0">Your own birthday as the parent or guardian, not the child's.</p>
+            <div class="grid grid-3" style="gap:10px">
+              <div class="field" style="margin:0"><label for="bdMonth">Month</label><select id="bdMonth" required autocomplete="bday-month"><option value="">Month</option></select></div>
+              <div class="field" style="margin:0"><label for="bdDay">Day</label><select id="bdDay" required autocomplete="bday-day"><option value="">Day</option></select></div>
+              <div class="field" style="margin:0"><label for="bdYear">Year</label><select id="bdYear" required autocomplete="bday-year"><option value="">Year</option></select></div>
+            </div>
+          </div>
           <div class="field"><label for="notes">Anything we should know? <span class="faint">(optional)</span></label><textarea id="notes" maxlength="2000" placeholder="Allergies, theme, special requests…"></textarea></div>
           <p class="hint" style="margin:-4px 0 12px">We'll text and email you about this party. Message and data rates may apply. Reply STOP to any text to opt out. <a href="/privacy.html" target="_blank">Privacy policy</a></p>
           <div class="stack-sm">

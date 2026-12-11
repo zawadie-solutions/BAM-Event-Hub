@@ -32,7 +32,7 @@ async function makeStore(extra = {}) {
 }
 const day = (n) => u.addDays(u.nowInTz(TZ).date, n);
 async function party(ids, { date = day(10), start = '12:00', email = 'host@example.com' } = {}) {
-  const r = await bookings.create({ storeId: ids.storeId, packageId: ids.packageId, date, start, organizerName: 'Host', organizerEmail: email, organizerPhone: '5550101111', childName: 'Max', expectedGuests: 10 }, { staffUser: staff });
+  const r = await bookings.create({ storeId: ids.storeId, packageId: ids.packageId, date, start, organizerName: 'Host', organizerEmail: email, organizerPhone: '5550101111', organizerBirthday: '1988-04-12', childName: 'Max', expectedGuests: 10 }, { staffUser: staff });
   const b = await bookings.byManageToken(r.manageToken);
   return { id: r.bookingId, share: b.share_token, b };
 }
@@ -79,7 +79,7 @@ test('cancelling a confirmed party tells everyone; an unpaid hold tells nobody',
   await bookings.cancel(p.id, { user: staff });
   await runJobs(p, 'notify.party_cancelled');
   assert.deepStrictEqual(await sentTo(p, 'party_cancelled'), ['+15550101111', 'ava@example.com', 'host@example.com']);
-  const h = await bookings.create({ storeId: ids.storeId, packageId: ids.packageId, date: day(10), start: '15:00', organizerName: 'H', organizerEmail: 'hold@example.com', organizerPhone: '5550101111', childName: 'Z', expectedGuests: 10 });
+  const h = await bookings.create({ storeId: ids.storeId, packageId: ids.packageId, date: day(10), start: '15:00', organizerName: 'H', organizerEmail: 'hold@example.com', organizerPhone: '5550101111', organizerBirthday: '1988-04-12', childName: 'Z', expectedGuests: 10 });
   await bookings.cancel(h.bookingId, { user: staff });
   await runJobs({ id: h.bookingId }, 'notify.party_cancelled');
   assert.deepStrictEqual(await sentTo({ id: h.bookingId }, 'party_cancelled'), []);

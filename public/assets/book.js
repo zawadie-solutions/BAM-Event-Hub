@@ -35,26 +35,18 @@
     $$('#steps span').forEach((s) => { const n = Number(s.dataset.s); s.className = n < step ? 'done' : n === step ? 'on' : ''; });
   }
 
+  // The package is chosen on the store's own page (/s/<slug>); here we only show it, with a way back.
   function renderPackages() {
-    $('#packages').innerHTML = state.store.packages.map((p) => `
-      <button type="button" class="option${state.pkg && state.pkg.id === p.id ? ' on' : ''}" data-id="${p.id}">
-        <div class="row between" style="align-items:flex-start">
-          <div style="flex:1;min-width:200px"><h3>${esc(p.name)}</h3><p class="muted" style="font-size:14px">${esc(p.description || '')}</p>
-            <p class="faint" style="font-size:13px;margin-top:4px">Includes ${p.included_guests} kids${p.extra_guest_cents ? ` · ${money(p.extra_guest_cents)} per extra kid` : ''} · up to ${p.max_guests}</p></div>
-          <div class="price">${money(p.price_cents)}</div>
-        </div>
-      </button>`).join('') || '<p class="muted">No packages available.</p>';
-  }
-
-  $('#packages').addEventListener('click', (e) => {
-    const b = e.target.closest('.option'); if (!b) return;
-    state.pkg = state.store.packages.find((p) => p.id === Number(b.dataset.id));
+    const p = state.pkg;
+    const back = state.store.slug ? `/s/${encodeURIComponent(state.store.slug)}#packages` : '/';
+    $('#packages').innerHTML = `
+      <div style="flex:1;min-width:200px"><h3>${esc(p.name)}</h3><p class="muted" style="font-size:14px">${esc(p.description || '')}</p>
+        <p class="faint" style="font-size:13px;margin-top:4px">Includes ${p.included_guests} kids${p.extra_guest_cents ? ` · ${money(p.extra_guest_cents)} per extra kid` : ''} · up to ${p.max_guests}</p></div>
+      <div style="text-align:right"><div class="price">${money(p.price_cents)}</div>${state.store.packages.length > 1 ? `<a href="${back}" style="font-size:13.5px;font-weight:600">Change package</a>` : ''}</div>`;
     const g = $('#guests');
-    g.max = state.pkg.max_guests;
-    if (!state.guests || state.guests > state.pkg.max_guests) { state.guests = state.pkg.included_guests; g.value = state.guests; }
-    $('#guestHint').textContent = `Up to ${state.pkg.max_guests} kids. ${state.pkg.included_guests} included.`;
-    renderPackages(); renderSummary();
-  });
+    g.max = p.max_guests;
+    $('#guestHint').textContent = `Up to ${p.max_guests} kids. ${p.included_guests} included.`;
+  }
   $('#guests').addEventListener('input', (e) => {
     const n = parseInt(e.target.value, 10);
     state.guests = Number.isFinite(n) && n > 0 ? Math.min(n, state.pkg ? state.pkg.max_guests : n) : null;
@@ -118,7 +110,7 @@
     const err = $('#formError');
     err.hidden = true;
     const val = (id) => $('#' + id).value.trim();
-    const missing = [['childName', "birthday child's name"], ['orgName', 'your name'], ['orgPhone', 'mobile phone'], ['orgEmail', 'email']].filter(([id]) => !val(id));
+    const missing = [['childName', "birthday child's name"], ['orgName', 'your name'], ['orgPhone', 'mobile phone'], ['orgEmail', 'email'], ['bdMonth', 'your birthday month'], ['bdDay', 'your birthday day'], ['bdYear', 'your birthday year']].filter(([id]) => !val(id));
     if (missing.length) {
       err.textContent = 'Please add ' + missing.map((m) => m[1]).join(', ') + '.';
       err.hidden = false; $('#' + missing[0][0]).focus(); return;
@@ -130,7 +122,7 @@
         storeId: Number(storeId), packageId: state.pkg.id, date: state.date, start: state.slot.start,
         expectedGuests: state.guests || state.pkg.included_guests,
         childName: val('childName'), childAge: val('childAge') || null,
-        organizerName: val('orgName'), organizerPhone: val('orgPhone'), organizerEmail: val('orgEmail'), notes: val('notes'),
+        organizerName: val('orgName'), organizerPhone: val('orgPhone'), organizerEmail: val('orgEmail'), organizerBirthday: `${val('bdYear')}-${val('bdMonth')}-${val('bdDay')}`, notes: val('notes'),
         rewardsOptIn: $('#rewards').checked, marketingOptIn: $('#marketing').checked,
       } });
       location.href = r.checkoutUrl;
@@ -141,6 +133,25 @@
       if (e.status === 409 && state.date) { state.slot = null; renderSummary(); loadSlots(); loadMonth(); }
     }
   });
+
+  // ---------------- parent's birthday: month / day / year pickers ----------------
+  function fillBirthdaySelects() {
+    const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    $('#bdMonth').insertAdjacentHTML('beforeend', months.map((m, i) => `<option value="${String(i + 1).padStart(2, '0')}">${m}</option>`).join(''));
+    const thisYear = new Date().getFullYear();
+    const years = [];
+    for (let y = thisYear - 13; y >= thisYear - 100; y--) years.push(y);
+    $('#bdYear').insertAdjacentHTML('beforeend', years.map((y) => `<option value="${y}">${y}</option>`).join(''));
+    const fillDays = () => {
+      const keep = $('#bdDay').value;
+      const n = new Date(Number($('#bdYear').value) || 2000, Number($('#bdMonth').value) || 1, 0).getDate();
+      $('#bdDay').innerHTML = '<option value="">Day</option>' + Array.from({ length: n }, (_, i) => `<option value="${String(i + 1).padStart(2, '0')}">${i + 1}</option>`).join('');
+      if (keep && Number(keep) <= n) $('#bdDay').value = keep;
+    };
+    $('#bdMonth').addEventListener('change', fillDays);
+    $('#bdYear').addEventListener('change', fillDays);
+    fillDays();
+  }
 
   // ---------------- init ----------------
   (async () => {
@@ -155,9 +166,17 @@
           ${state.store.phone ? `Please call the store at <a href="tel:${esc(state.store.phone)}">${esc(state.store.phone)}</a> to book a party.` : 'Please contact the store to book a party.'}</div>`;
         return;
       }
+      fillBirthdaySelects();
       $('#rewardsText').textContent = state.store.notices.rewards;
       $('#marketingText').textContent = state.store.notices.marketing;
-      if (state.store.packages.length === 1) { state.pkg = state.store.packages[0]; state.guests = state.pkg.included_guests; $('#guests').value = state.guests; }
+      state.pkg = state.store.packages.find((p) => p.id === Number(qs('package'))) || (state.store.packages.length === 1 ? state.store.packages[0] : null);
+      if (!state.pkg) {
+        // No package chosen yet: packages are picked on the store's page.
+        if (state.store.slug && state.store.packages.length) { location.replace(`/s/${encodeURIComponent(state.store.slug)}#packages`); return; }
+        document.querySelector('.split').innerHTML = '<div class="notice warn">This store has no party packages yet. Please contact the store to book a party.</div>';
+        return;
+      }
+      state.guests = state.pkg.included_guests; $('#guests').value = state.guests;
       renderPackages(); renderSummary();
       state.month = ym(new Date());
       await loadMonth();

@@ -166,6 +166,7 @@ async function checkoutForm(booking) {
     amountCents: p.amount_cents,
     isBalance: ['confirmed', 'completed'].includes(booking.status),
     storeId: booking.store_id,
+    packageId: booking.package_id,
   };
 }
 

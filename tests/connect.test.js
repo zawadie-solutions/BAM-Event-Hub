@@ -23,7 +23,7 @@ async function makeStore(extra = {}) {
 }
 const connected = (acct) => ({ stripe_account_id: acct, stripe_charges_enabled: 1, stripe_payouts_enabled: 1, stripe_details_submitted: 1 });
 const date = u.addDays(u.nowInTz('America/New_York').date, 12);
-const input = (ids, start = '12:00') => ({ storeId: ids.storeId, packageId: ids.packageId, date, start, organizerName: 'Pat', organizerEmail: 'pat@example.com', organizerPhone: '5550101111', childName: 'Kid', expectedGuests: 10 });
+const input = (ids, start = '12:00') => ({ storeId: ids.storeId, packageId: ids.packageId, date, start, organizerName: 'Pat', organizerEmail: 'pat@example.com', organizerPhone: '5550101111', organizerBirthday: '1988-04-12', childName: 'Kid', expectedGuests: 10 });
 
 // Use test secrets and the mock provider by default, whatever .env says.
 const saved = { ...config.payments };

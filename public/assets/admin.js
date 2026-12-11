@@ -4,6 +4,21 @@
   let me = null, stores = [], ctx = { oneshopMode: 'disabled', googleEnabled: false };
   const today = BAM.todayLocal();
   const isCorp = () => me && me.role === 'corporate_admin';
+  const isViewer = () => me && me.role === 'viewer';
+  const ROLE_LABEL = { corporate_admin: 'Super admin (Zawadie)', store_user: 'Store owner / staff', viewer: 'Viewer (read-only)' };
+  const ROLE_CHIP = { corporate_admin: '<span class="chip purple">Super admin</span>', store_user: '<span class="chip blue">Store</span>', viewer: '<span class="chip plain">Viewer</span>' };
+  // Viewers see what the super admin sees but can't change anything: every input, select and
+  // button in the page is switched off unless it sits inside [data-viewer-ok] (filters, date ranges,
+  // downloads, calendar paging). The server refuses changes from viewers as well.
+  function lockForViewer(root) {
+    if (!isViewer() || !root) return;
+    $$('input, select, textarea, button', root).forEach((el) => {
+      if (el.closest('[data-viewer-ok]')) return;
+      el.disabled = true;
+      if (el.matches('button.danger, button[type=submit]')) el.hidden = true;
+    });
+    $$('a.btn[href="#/new"]', root).forEach((a) => { a.hidden = true; });
+  }
   const storeParam = () => ($('#storeSel').value ? `storeId=${$('#storeSel').value}` : '');
   const withStore = (path) => path + (path.includes('?') ? '&' : '?') + storeParam();
   const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
@@ -16,10 +31,13 @@
       me = r.user; stores = r.stores; ctx = r;
       $('#login').hidden = true; $('#app').hidden = false;
       $('#me').textContent = initials(me.name); $('#me').title = `${me.name} (${me.email}) · Your account`;
-      $$('[data-corp]').forEach((a) => { a.hidden = !isCorp(); });
+      $$('[data-corp]').forEach((a) => { a.hidden = !(isCorp() || (isViewer() && a.dataset.corp === 'view')); });
+      $$('[data-edit]').forEach((a) => { a.hidden = isViewer(); });
+      $('#roBanner').hidden = !isViewer();
+      $('#storeLbl').textContent = stores.length > 1 ? (isCorp() || isViewer() ? 'Store' : `Your stores (${stores.length})`) : 'Store';
       const sel = $('#storeSel');
       const saved = (() => { try { return localStorage.getItem('bam.store'); } catch (_) { return null; } })();
-      sel.innerHTML = (stores.length > 1 ? '<option value="">All stores</option>' : '') + stores.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+      sel.innerHTML = (stores.length > 1 ? `<option value="">All ${isCorp() || isViewer() ? '' : 'my '}stores</option>` : '') + stores.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
       if (saved !== null && [...sel.options].some((o) => o.value === saved)) sel.value = saved;
       route();
     } catch (e) {
@@ -65,9 +83,10 @@
     const fn = routes[name] || dashboard;
     $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.r === (routes[name] ? name : 'dashboard')));
     $('#storeSel').parentElement.hidden = ['users', 'system', 'account'].includes(name);
+    if (isViewer() && name === 'new') { location.hash = '#/dashboard'; return; }
     $('#view').innerHTML = '<div class="loading">Loading…</div>';
     closeDrawer();
-    Promise.resolve(fn(arg)).catch((e) => {
+    Promise.resolve(fn(arg)).then(() => lockForViewer($('#view'))).catch((e) => {
       if (e.status === 401 || e.code === 'password_change_required') return boot();
       $('#view').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
     });
@@ -100,7 +119,7 @@
         <section class="card flush">
           <div class="card-head" style="padding-bottom:12px">
             <div><h2>Calendar</h2><p class="muted" style="font-size:13px" id="calLbl"></p></div>
-            <div class="row" style="gap:6px">
+            <div class="row" style="gap:6px" data-viewer-ok>
               <button class="btn ghost sm" id="cPrev" aria-label="Previous month">‹</button>
               <button class="btn ghost sm" id="cToday">Today</button>
               <button class="btn ghost sm" id="cNext" aria-label="Next month">›</button>
@@ -153,7 +172,7 @@
     $('#pageTitle').textContent = 'Parties';
     $('#view').innerHTML = `
       <div class="card" style="margin-bottom:16px">
-        <form class="row" id="bf">
+        <form class="row" id="bf" data-viewer-ok>
           <select name="status" style="width:auto"><option value="active">Booked & on hold</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="expired">Expired holds</option><option value="all">All</option></select>
           <input type="date" name="from" style="width:auto" aria-label="From">
           <input type="date" name="to" style="width:auto" aria-label="To">
@@ -201,7 +220,7 @@
     const b = d.booking, c = d.counts;
     const active = ['confirmed', 'hold', 'pending_payment'].includes(b.status);
     dr.innerHTML = `
-      <div class="row between" style="margin-bottom:14px"><span class="chip plain">${esc(b.reference)}</span><button class="btn ghost sm" id="dClose">Close</button></div>
+      <div class="row between" style="margin-bottom:14px"><span class="chip plain">${esc(b.reference)}</span><span data-viewer-ok><button class="btn ghost sm" id="dClose">Close</button></span></div>
       <div class="stack">
         <div class="card">
           <div class="row between" style="align-items:flex-start">
@@ -220,7 +239,8 @@
         <div class="card stack-sm">
           <h3>Organizer</h3>
           <div class="row"><span class="avatar">${esc(initials(b.organizer_name))}</span><div><b>${esc(b.organizer_name || '')}</b>
-            <div class="muted" style="font-size:13.5px"><a href="tel:${esc(b.organizer_phone)}">${esc(b.organizer_phone || '')}</a> · <a href="mailto:${esc(b.organizer_email)}">${esc(b.organizer_email || '')}</a></div></div>
+            <div class="muted" style="font-size:13.5px"><a href="tel:${esc(b.organizer_phone)}">${esc(b.organizer_phone || '')}</a> · <a href="mailto:${esc(b.organizer_email)}">${esc(b.organizer_email || '')}</a></div>
+            ${b.organizer_birthday ? `<div class="muted" style="font-size:13px">🎂 Birthday: ${fmtDate(b.organizer_birthday, { month: 'long', day: 'numeric', year: 'numeric' })}</div>` : ''}</div>
             <span style="margin-left:auto">${b.organizer_rewards ? '<span class="chip purple">Rewards opt-in</span>' : ''}</span></div>
           ${b.notes ? `<div class="notice" style="margin-top:6px"><b>Parent notes:</b> ${esc(b.notes)}</div>` : ''}
           <div class="row" style="margin-top:6px"><button class="btn ghost sm" id="copyLink">Copy parent's party link</button>${d.shareLink ? '<button class="btn ghost sm" id="copyShare">Copy guest RSVP link</button>' : ''}</div>
@@ -257,6 +277,7 @@
           <button class="btn danger sm" id="msgDel" style="margin-top:12px">Delete message history</button>` : '<p class="muted" style="margin-top:8px">None yet.</p>'}
         </details>
       </div>`;
+    lockForViewer(dr);
     $('#dClose').onclick = closeDrawer;
     $('#copyLink').onclick = async () => { try { await navigator.clipboard.writeText(d.partyLink); toast('Link copied'); } catch (_) { prompt('Organizer link', d.partyLink); } };
     if ($('#copyShare')) $('#copyShare').onclick = async () => { try { await navigator.clipboard.writeText(d.shareLink); toast('RSVP link copied'); } catch (_) { prompt('Party RSVP link', d.shareLink); } };
@@ -321,6 +342,13 @@
   // ------------------------------------------------------------------ staff booking
   async function newBooking() {
     $('#pageTitle').textContent = 'New booking';
+    if (!$('#storeSel').value && stores.length > 1) {
+      $('#view').innerHTML = `<div class="card stack-sm" style="max-width:560px"><h2>Which store is this party at?</h2>
+        <p class="muted" style="font-size:14px">You manage ${stores.length} stores. Pick one to book the party there.</p>
+        <div class="stack-sm">${stores.map((x) => `<button class="option" data-pick="${x.id}"><h3>${esc(x.name)}</h3></button>`).join('')}</div></div>`;
+      $('#view').onclick = (e) => { const b = e.target.closest('[data-pick]'); if (!b) return; $('#storeSel').value = b.dataset.pick; try { localStorage.setItem('bam.store', b.dataset.pick); } catch (_) { /* ignore */ } route(); };
+      return;
+    }
     const sid = $('#storeSel').value || (stores[0] && stores[0].id);
     const store = await api('/public/stores/' + sid);
     $('#view').innerHTML = `
@@ -333,11 +361,14 @@
             <div class="field"><label>Date</label><input name="date" type="date" min="${today}" value="${today}"></div>
             <div class="field"><label>Time</label><select name="start"></select></div>
             <div class="field"><label>Birthday child's first name</label><input name="childName" type="text"></div>
-            <div class="field"><label>Age</label><input name="childAge" type="number" min="1" max="18"></div>
+            <div class="field"><label>Turning (age)</label><input name="childAge" type="number" min="1" placeholder="Any age"></div>
             <div class="field"><label>Parent name</label><input name="organizerName" type="text"></div>
             <div class="field"><label>Parent mobile</label><input name="organizerPhone" type="tel"></div>
           </div>
-          <div class="field"><label>Parent email</label><input name="organizerEmail" type="email"></div>
+          <div class="grid grid-2">
+            <div class="field"><label>Parent email</label><input name="organizerEmail" type="email"></div>
+            <div class="field"><label>Parent's birthday <span class="faint">(optional)</span></label><input name="organizerBirthday" type="date" min="1900-01-01" max="${today}"></div>
+          </div>
           <div class="field"><label>Notes</label><textarea name="notes"></textarea></div>
           <label class="check strong"><input type="checkbox" name="rewardsOptIn"><span>Parent agreed to join BAM Rewards (read them the notice: “${esc(store.notices.rewards)}”)</span></label>
           <div id="nbErr" class="notice error" hidden></div>
@@ -375,11 +406,13 @@
     const modeNote = a.mode === 'disabled' ? '<div class="notice warn">OneShop is not connected yet. Contacts and rewards opt-ins are being collected and will sync automatically once BAM provides API access.</div>'
       : a.mode === 'mock' ? '<div class="notice warn"><b>Sample data.</b> OneShop is in mock mode until BAM provides API access. Figures below are simulated to show how the report will work.</div>' : '';
     $('#view').innerHTML = `
-      <div class="card" style="margin-bottom:16px"><form class="row" id="rf">
+      <div class="card" style="margin-bottom:16px"><form class="row" id="rf" data-viewer-ok>
         <label style="margin:0">From</label><input type="date" name="from" value="${rRange.from}" style="width:auto">
         <label style="margin:0">To</label><input type="date" name="to" value="${rRange.to}" style="width:auto">
         <button class="btn" type="submit">Update</button>
-        <a class="btn ghost" style="margin-left:auto" href="/api${withStore('/admin/reports/parties.csv?' + q)}">Download CSV</a>
+        <a class="btn" style="margin-left:auto" id="dlPdf" href="/api${withStore('/admin/reports/report.pdf?' + q)}">⬇ Download PDF report</a>
+        <a class="btn ghost" id="dlCsv" href="/api${withStore('/admin/reports/parties.csv?' + q)}">CSV</a>
+        <p class="hint" id="rfHint" hidden style="flex-basis:100%;margin:0">The figures below are still for the previous dates. Downloads use the dates in the boxes; click Update to see them on screen too.</p>
       </form></div>
       <div class="grid grid-4">
         ${kpi('Parties booked', tot.parties || 0, `${tot.completed || 0} completed · ${tot.cancelled || 0} cancelled`, '🎈', 'var(--yellow-50)')}
@@ -421,6 +454,24 @@
             <td class="num">${money0(p.party_day)}</td><td class="num">${money0(p.d30)}</td><td class="num">${money0(p.d90)}</td><td class="num"><b>${money0(p.all)}</b></td></tr>`).join('') || `<tr><td colspan="10" class="empty">No parties in this range.</td></tr>`}</tbody></table></div>
       </section>`;
     $('#rf').addEventListener('submit', (e) => { e.preventDefault(); rRange = { from: e.target.from.value, to: e.target.to.value }; reports(); });
+    // Downloads always use the dates currently in the boxes, even before Update is clicked.
+    const rf = $('#rf');
+    const dlQuery = () => new URLSearchParams(Object.entries({ from: rf.from.value, to: rf.to.value }).filter(([, v]) => v)).toString();
+    const syncDownloads = () => {
+      const dq = dlQuery();
+      $('#dlPdf').href = '/api' + withStore('/admin/reports/report.pdf?' + dq);
+      $('#dlCsv').href = '/api' + withStore('/admin/reports/parties.csv?' + dq);
+      $('#rfHint').hidden = rf.from.value === rRange.from && rf.to.value === rRange.to;
+    };
+    rf.from.addEventListener('input', syncDownloads);
+    rf.to.addEventListener('input', syncDownloads);
+    rf.from.addEventListener('change', syncDownloads);
+    rf.to.addEventListener('change', syncDownloads);
+    const checkRange = (e) => {
+      if (rf.from.value && rf.to.value && rf.from.value > rf.to.value) { e.preventDefault(); toast('The From date is after the To date', 'error'); }
+    };
+    $('#dlPdf').addEventListener('click', checkRange);
+    $('#dlCsv').addEventListener('click', checkRange);
     $('#view').onclick = openFromClick;
   }
 
@@ -499,6 +550,14 @@
           ${payoutsCard(s)}
         </div>
       </div>
+      <form class="card stack-sm" id="lpf" style="margin-top:16px">
+        <div class="row between"><h2>Your store's party page</h2>${s.is_active ? '' : '<span class="chip amber">Goes live when the store takes online bookings</span>'}</div>
+        <p class="muted" style="font-size:13.5px">Parents who click <b>${esc(s.name)}</b> on the home page land here. Share it on your website, social media or in-store QR codes. It shows your packages, party hours and a Book button.</p>
+        <div class="share-box" data-viewer-ok><input id="lpUrl" type="text" readonly value="${esc(s.landing_url)}" aria-label="Store page link"><button type="button" class="btn secondary" id="lpCopy">Copy link</button><a class="btn ghost" href="${esc(s.landing_url)}" target="_blank" rel="noopener">Open</a></div>
+        <div class="field"><label>Headline</label><input name="landing_headline" maxlength="150" value="${esc(s.landing_headline || '')}" placeholder="Birthday parties at ${esc(s.name)}"></div>
+        <div class="field"><label>Welcome text</label><textarea name="landing_intro" maxlength="2000" placeholder="A LEGO® building party at your local store. Pick a real open time, lock it in online, then invite friends by text or email.">${esc(s.landing_intro || '')}</textarea><div class="hint">Leave blank to use the standard wording shown in grey.</div></div>
+        <div class="row"><button class="btn" type="submit">Save page text</button></div>
+      </form>
       <section class="card stack-sm" style="margin-top:16px">
         <div class="row between"><h2>Party packages</h2><button class="btn secondary sm" id="pkgAdd">+ Add package</button></div>
         <div id="pkgs" class="stack-sm">${s.packages.map(pkgForm).join('')}</div>
@@ -522,6 +581,12 @@
       });
     }
 
+    $('#lpCopy').onclick = async () => { try { await navigator.clipboard.writeText(s.landing_url); toast('Store page link copied'); } catch (_) { $('#lpUrl').select(); toast('Press Ctrl+C to copy'); } };
+    $('#lpf').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await api(`/admin/stores/${sid}/landing`, { method: 'PUT', body: { landing_headline: e.target.landing_headline.value, landing_intro: e.target.landing_intro.value } }); toast('Store page saved'); }
+      catch (er) { toast(er.message, 'error'); }
+    });
     const sf = $('#sf');
     sf.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -628,10 +693,10 @@
     $('#view').innerHTML = `
       <div class="split">
         <section class="card flush"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Role</th><th>Stores</th><th>Last sign-in</th><th></th></tr></thead><tbody>
-          ${list.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="muted" style="font-size:12.5px">${esc(x.email)}</div></td><td>${x.role === 'corporate_admin' ? '<span class="chip purple">Corporate</span>' : '<span class="chip blue">Store</span>'}</td>
-            <td style="font-size:13px">${x.role === 'corporate_admin' ? 'All' : x.storeIds.map((i) => esc(sName(i))).join(', ') || '<span class="faint">None</span>'}</td>
+          ${list.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="muted" style="font-size:12.5px">${esc(x.email)}</div></td><td>${ROLE_CHIP[x.role] || esc(x.role)}</td>
+            <td style="font-size:13px">${x.role !== 'store_user' ? (x.role === 'viewer' ? 'All (view only)' : 'All') : x.storeIds.map((i) => esc(sName(i))).join(', ') || '<span class="faint">None</span>'}</td>
             <td class="muted" style="font-size:13px">${x.last_login_at ? ago(x.last_login_at) : 'Never'}</td>
-            <td>${x.id === me.id ? '' : `<div style="display:flex;flex-direction:column;gap:6px;align-items:stretch">${x.is_active && !x.last_login_at ? `<button class="btn ghost sm" data-invite="${x.id}">Resend set-up email</button>` : ''}${x.is_active ? `<button class="btn ghost sm" data-deact="${x.id}">Deactivate</button>` : `<button class="btn ghost sm" data-act="${x.id}">Reactivate</button>`}<button class="btn danger sm" data-del="${x.id}">Delete</button></div>`}</td></tr>`).join('')}
+            <td>${x.id === me.id ? '' : `<div style="display:flex;flex-direction:column;gap:6px;align-items:stretch"><button class="btn secondary sm" data-edit-user="${x.id}">Edit access</button>${x.is_active && !x.last_login_at ? `<button class="btn ghost sm" data-invite="${x.id}">Resend set-up email</button>` : ''}${x.is_active ? `<button class="btn ghost sm" data-deact="${x.id}">Deactivate</button>` : `<button class="btn ghost sm" data-act="${x.id}">Reactivate</button>`}<button class="btn danger sm" data-del="${x.id}">Delete</button></div>`}</td></tr>`).join('')}
         </tbody></table></div></section>
         <div class="stack-sm">
         ${created && created.emailStatus === 'sent' ? `<section class="card stack-sm" id="newUser">
@@ -648,9 +713,13 @@
           <div class="field"><label>Name</label><input name="name"></div>
           <div class="field"><label>Email</label><input name="email" type="email"></div>
           <p class="muted" style="font-size:13px;margin:0">We email them a link to choose their own password.</p>
-          <div class="field"><label>Role</label><select name="role"><option value="store_user">Store owner / staff</option><option value="corporate_admin">Corporate admin</option></select></div>
-          <div class="field"><label>Stores</label>${stores.map((s) => `<label class="check" style="margin-bottom:6px;padding:8px 12px"><input type="checkbox" name="store" value="${s.id}"><span>${esc(s.name)}</span></label>`).join('')}</div>
+          ${roleAndStoresFields('store_user', [])}
           <button class="btn" type="submit">Create user</button>
+        </form>
+        <form class="card stack-sm" id="ef" hidden>
+          <h2 id="efTitle">Edit access</h2>
+          <div id="efBody"></div>
+          <div class="row"><button class="btn" type="submit">Save access</button><button class="btn ghost" type="button" id="efCancel">Cancel</button></div>
         </form>
         </div>
       </div>`;
@@ -666,6 +735,17 @@
         }
       };
     }
+    wireRoleFields($('#uf'));
+    const ef = $('#ef');
+    $('#efCancel').onclick = () => { ef.hidden = true; };
+    ef.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const role = ef.role.value;
+      try {
+        await api('/admin/users/' + ef.dataset.id, { method: 'PUT', body: { role, storeIds: role === 'store_user' ? $$('[name=store]:checked', ef).map((c) => Number(c.value)) : [] } });
+        toast('Access saved'); users();
+      } catch (er) { toast(er.message, 'error'); }
+    });
     $('#uf').addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.target;
@@ -677,6 +757,16 @@
       } catch (er) { toast(er.message, 'error'); }
     });
     $('#view').onclick = async (e) => {
+      const ed = e.target.closest('[data-edit-user]');
+      if (ed) {
+        const x = list.find((v) => v.id === Number(ed.dataset.editUser));
+        ef.dataset.id = x.id;
+        $('#efTitle').textContent = `Edit access: ${x.name}`;
+        $('#efBody').innerHTML = roleAndStoresFields(x.role, x.storeIds);
+        wireRoleFields(ef);
+        ef.hidden = false; ef.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
       const inv = e.target.closest('[data-invite]');
       if (inv) {
         const x = list.find((v) => v.id === Number(inv.dataset.invite));
@@ -702,6 +792,23 @@
     };
   }
 
+  // Role picker plus the stores a store owner manages (an owner can have one store or several).
+  function roleAndStoresFields(role, storeIds) {
+    return `<div class="field"><label>Role</label><select name="role">${['store_user', 'viewer', 'corporate_admin'].map((r) => `<option value="${r}"${r === role ? ' selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select>
+        <div class="hint" data-role-hint></div></div>
+      <div class="field" data-stores><label>Stores this person manages</label>${stores.map((s) => `<label class="check" style="margin-bottom:6px;padding:8px 12px"><input type="checkbox" name="store" value="${s.id}"${storeIds.includes(s.id) ? ' checked' : ''}><span>${esc(s.name)}</span></label>`).join('')}
+        <div class="hint">Tick every store they own. With more than one, they can switch between them, or see all of them together, from the store picker at the top of the page.</div></div>`;
+  }
+  const ROLE_HINT = {
+    store_user: 'Runs the stores ticked below: parties, settings and reports for those stores only.',
+    viewer: 'Sees every store\'s parties, financial figures and reports, exactly as the super admin does, but cannot change anything.',
+    corporate_admin: 'Full access to every store, users and system settings. Keep this for the Zawadie team.',
+  };
+  function wireRoleFields(form) {
+    const sync = () => { $('[data-stores]', form).hidden = form.role.value !== 'store_user'; $('[data-role-hint]', form).textContent = ROLE_HINT[form.role.value]; };
+    form.role.onchange = sync; sync();
+  }
+
   // ------------------------------------------------------------------ your account
   async function account() {
     const forced = !!me.mustChangePassword;
@@ -709,7 +816,7 @@
     $('#view').innerHTML = `
       <div style="max-width:480px">
         ${forced ? `<div class="notice" style="margin-bottom:16px">Welcome, ${esc(me.name)}. You signed in with a temporary password. Choose your own password to continue.</div>`
-          : `<section class="card stack-sm" style="margin-bottom:16px"><h2>${esc(me.name)}</h2><p class="muted" style="font-size:14px;margin:0">${esc(me.email)} · ${me.role === 'corporate_admin' ? 'Corporate admin' : 'Store owner / staff'}</p></section>`}
+          : `<section class="card stack-sm" style="margin-bottom:16px"><h2>${esc(me.name)}</h2><p class="muted" style="font-size:14px;margin:0">${esc(me.email)} · ${ROLE_LABEL[me.role] || me.role}</p></section>`}
         <form class="card stack-sm" id="pwf">
           <h2>${forced ? 'Your new password' : 'Change password'}</h2>
           <div class="field"><label for="pwCur">${forced ? 'Temporary password' : 'Current password'}</label><input id="pwCur" type="password" autocomplete="current-password" required></div>

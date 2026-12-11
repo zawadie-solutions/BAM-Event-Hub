@@ -23,12 +23,26 @@ r.get('/stores', async (_req, res) => {
   res.json(await db.query('SELECT id, name, slug, address, phone FROM stores WHERE is_active=1 ORDER BY name'));
 });
 
+// A store's own landing page (/s/<slug>).
+r.get('/stores/by-slug/:slug', async (req, res) => {
+  const s = await db.one('SELECT * FROM stores WHERE slug=? AND is_active=1', [String(req.params.slug).slice(0, 80)]);
+  if (!s) throw new u.HttpError(404, 'Store not found');
+  const packages = await db.query(
+    'SELECT id, name, description, price_cents, deposit_cents, included_guests, extra_guest_cents, max_guests FROM packages WHERE store_id=? AND is_active=1 ORDER BY sort_order, price_cents', [s.id]);
+  const hours = await db.query('SELECT weekday, TIME_FORMAT(open_time, "%H:%i") AS open_time, TIME_FORMAT(close_time, "%H:%i") AS close_time FROM store_hours WHERE store_id=? ORDER BY weekday', [s.id]);
+  res.json({
+    id: s.id, slug: s.slug, name: s.name, address: s.address, phone: s.phone, email: s.email,
+    headline: s.landing_headline, intro: s.landing_intro, packages, hours,
+    onlineBooking: payments.storeReady(s) && payments.formConfigured(),
+  });
+});
+
 r.get('/stores/:id', async (req, res) => {
   const s = await storeOr404(req.params.id);
   const packages = await db.query(
     'SELECT id, name, description, price_cents, deposit_cents, included_guests, extra_guest_cents, max_guests FROM packages WHERE store_id=? AND is_active=1 ORDER BY sort_order, price_cents', [s.id]);
   res.json({
-    id: s.id, name: s.name, address: s.address, phone: s.phone, timezone: s.timezone,
+    id: s.id, slug: s.slug, name: s.name, address: s.address, phone: s.phone, timezone: s.timezone,
     partyMinutes: s.party_minutes, paymentMode: s.payment_mode, maxAdvanceDays: s.max_advance_days, packages,
     // Online booking needs the store's own Stripe account to be connected and switched on.
     onlineBooking: payments.storeReady(s) && payments.formConfigured(),

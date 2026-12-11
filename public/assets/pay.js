@@ -13,7 +13,7 @@
     ]);
     $('#title').textContent = `${party.packageName} · ${party.storeName}`;
     $('#lines').innerHTML = `${esc(party.childName)}'s party · ${fmtDate(party.date)} at ${fmtTime(party.start)}<br><b style="color:var(--text);font-size:22px">${money(pay.amountCents)}</b> ${pay.isBalance ? 'remaining balance' : 'due now'}`;
-    $('#cancel').href = pay.isBalance ? `/party.html?b=${t}` : `/book.html?store=${pay.storeId}&cancelled=1`;
+    $('#cancel').href = pay.isBalance ? `/party.html?b=${t}` : `/book.html?store=${pay.storeId}&package=${pay.packageId}&cancelled=1`;
 
     const stripe = Stripe(pay.publishableKey, { stripeAccount: pay.stripeAccount });
     const appearance = {

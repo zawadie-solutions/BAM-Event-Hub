@@ -52,7 +52,7 @@ Confirm the app path and the Node binary path in hPanel (Node.js page / SSH `whi
 - **Email deliverability:** SPF + DKIM + DMARC for the sending domain in hPanel. SMTP is fine for the 3-store pilot; before scaling to 45+ stores move to a transactional email API (REST – still within the stack).
 
 ## 5. Before launch
-- [ ] BAM has approved `public/privacy.html` and `public/terms.html` (including the refund rules); then delete the yellow "Draft" notice at the top of both
+- [ ] BAM has approved `pages/privacy.html` and `pages/terms.html` (including the refund rules); then delete the yellow "Draft" notice at the top of both
 - [ ] Start with a new, empty database: no test parties. With `NODE_ENV=production` the `EMAIL_REDIRECT_TO` / `SMS_REDIRECT_TO` test inboxes are ignored, so every message goes to the real person
 - [ ] Every store has a phone number, an alert email, confirmed prices and hours, its Google Calendar connected and a login
 - [ ] An uptime monitor checks `https://<domain>/api/health` every few minutes and emails someone when it fails

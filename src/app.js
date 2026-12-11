@@ -62,7 +62,10 @@ function createApp() {
   // Static frontend (no build step). HTML pages are served with every /assets/*.css|js URL
   // stamped with ?v=<version>, so a deploy is picked up immediately while the assets
   // themselves can be cached for a long time by browsers and the Hostinger CDN.
+  // The pages live in pages/, not public/: Hostinger serves files in public/ itself without
+  // asking the app, which would skip the stamp and leave browsers on last week's scripts.
   const PUBLIC = path.join(__dirname, '..', 'public');
+  const PAGES = path.join(__dirname, '..', 'pages');
   const htmlCache = new Map();
   app.use(async (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
@@ -72,8 +75,8 @@ function createApp() {
     else if (p.endsWith('/')) p += 'index.html';
     else if (!path.extname(p)) p += '.html';
     if (!p.endsWith('.html')) return next();
-    const file = path.join(PUBLIC, p);
-    if (!file.startsWith(PUBLIC + path.sep)) return next();
+    const file = path.join(PAGES, p);
+    if (!file.startsWith(PAGES + path.sep)) return next();
     let html = config.isProd ? htmlCache.get(file) : null;
     if (!html) {
       try { html = await fs.readFile(file, 'utf8'); } catch (_) { return next(); }

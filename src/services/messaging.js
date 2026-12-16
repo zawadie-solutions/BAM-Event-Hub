@@ -150,7 +150,7 @@ function htmlEmail({ title, lines = [], button }) {
   // Brand colours: Minifig Yellow #ffce02, Asteroid Blue #0074a6 (button), Dusk Navy #00395f, Cool White #f1fafe. The logo loads from the live site.
   return `<!doctype html><html><body style="margin:0;background:#f1fafe;font-family:'Inclusive Sans',Arial,Helvetica,sans-serif;color:#222222">
   <div style="max-width:560px;margin:0 auto;padding:24px">
-    <div style="margin-bottom:14px"><img src="${esc(config.baseUrl)}/assets/logo.png" alt="${esc(config.brandName)}" width="138" height="40" style="display:block;border:0;height:40px;width:auto"></div>
+    <div style="margin-bottom:14px"><img src="${esc(config.baseUrl)}/assets/logo.png" alt="${esc(config.brandName)}" width="215" height="30" style="display:block;border:0;height:30px;width:auto"></div>
     <div style="background:#fff;border-radius:16px;overflow:hidden;border-top:6px solid #ffce02">
       <div style="padding:28px">
       <h1 style="font-size:21px;margin:0 0 16px;color:#00395f;text-transform:uppercase;font-family:Poppins,Arial,sans-serif">${esc(title)}</h1>

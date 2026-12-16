@@ -85,13 +85,13 @@ img { max-width: 100%; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--text); }
 .brand:hover { text-decoration: none; }
-.logo-img { display: block; height: 44px; width: auto; max-width: none; flex-shrink: 0; }
+.logo-img { display: block; height: 32px; width: auto; max-width: none; flex-shrink: 0; }
 .brand-sub { font-family: var(--font-head); font-size: 15px; font-weight: 700; color: var(--navy); padding-left: 10px; border-left: 2px solid var(--yellow); white-space: nowrap; }
 .topbar .btn { white-space: nowrap; }
 .topnav { display: flex; align-items: center; gap: 22px; }
 .topnav a:not(.btn) { color: var(--navy); font-weight: 600; font-size: 14.5px; font-family: var(--font-head); }
 @media (max-width: 900px) { .topbar .hide-sm { display: none; } .topnav a:not(.btn) { display: none; } .topnav { gap: 8px; } }
-@media (max-width: 560px) { .logo-img { height: 36px; } .topnav .btn.ghost { display: none; } }
+@media (max-width: 560px) { .logo-img { height: 26px; } .topnav .btn.ghost { display: none; } }
 @media (max-width: 420px) { .site-head .brand-sub { display: none; } }
 /* staff app: on small screens the section tabs drop to their own full-width row */
 @media (max-width: 760px) { #app .topbar { flex-wrap: wrap; row-gap: 10px; } #app .pillnav { order: 3; width: 100%; } }

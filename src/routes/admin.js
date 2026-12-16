@@ -660,6 +660,20 @@ r.post('/admin/integrations/test-email', requireCorporate, async (req, res) => {
   }
 });
 
+// Sends one test text right now so Twilio setup can be checked from the Integrations page.
+r.post('/admin/integrations/test-sms', requireCorporate, async (req, res) => {
+  const msg = require('../services/messaging');
+  const to = u.phone(req.body.to, { required: true, name: 'Mobile number' });
+  try {
+    const out = await msg.sendSms({ to, purpose: 'test', text: `Test text from ${config.brandName}. If you got this, SMS reminders and invitations can reach this phone.` });
+    res.json({ status: out.status, deliveredTo: config.sms.redirectTo || to });
+  } catch (err) {
+    // Returned as a normal answer (not a 5xx) so the page can show Twilio's exact reason, e.g.
+    // "authentication failed" or "number is unverified" on a trial account.
+    res.json({ status: 'failed', error: err.message });
+  }
+});
+
 // ------------------------------------------------------------------ users (corporate)
 // corporate_admin = Zawadie super admin · store_user = store owner / staff (their stores only)
 // viewer = sees every store's figures and reports, read-only

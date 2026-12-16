@@ -188,6 +188,32 @@ test('admin-created users start with a temporary password', async () => {
   assert.strictEqual(Number(row.must_change_password), 1);
 });
 
+test('test text: admin can send one, bad numbers and non-admins are refused, no real SMS leaves the test', async () => {
+  const realSms = msg.sendSms;
+  const texts = [];
+  msg.sendSms = async (m) => { texts.push(m); return { id: 0, status: 'logged' }; };
+  try {
+    const ok = await admin('POST', '/admin/integrations/test-sms', { to: '(555) 123-4567' });
+    assert.strictEqual(ok.status, 200);
+    assert.strictEqual((await ok.json()).status, 'logged');
+    assert.strictEqual(texts[0].to, '+15551234567');
+    assert.strictEqual(texts[0].purpose, 'test');
+
+    assert.strictEqual((await admin('POST', '/admin/integrations/test-sms', { to: '12345' })).status, 400);
+    assert.strictEqual((await admin('POST', '/admin/integrations/test-sms', {})).status, 400);
+    assert.strictEqual((await (await client())('POST', '/admin/integrations/test-sms', { to: '+15551234567' })).status, 401);
+
+    msg.sendSms = async () => { throw new Error('Twilio HTTP 401'); };
+    const bad = await admin('POST', '/admin/integrations/test-sms', { to: '+15551234567' });
+    assert.strictEqual(bad.status, 200);
+    const failed = await bad.json();
+    assert.strictEqual(failed.status, 'failed');
+    assert.match(failed.error, /401/);
+  } finally {
+    msg.sendSms = realSms;
+  }
+});
+
 test.after(async () => {
   msg.sendEmail = realSendEmail;
   server.closeAllConnections();

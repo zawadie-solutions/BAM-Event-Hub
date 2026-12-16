@@ -863,6 +863,11 @@
             <div class="row"><button class="btn secondary sm" id="testBtn">Send test email</button></div>
             <div id="testMsg" class="notice" hidden></div>
           </form>
+          <form id="testSms" class="stack-sm" style="margin-top:14px">
+            <label class="field"><span>Send a test text to</span><input type="tel" id="testPhone" required placeholder="+1 555 123 4567"></label>
+            <div class="row"><button class="btn secondary sm" id="testSmsBtn">Send test text</button></div>
+            <div id="testSmsMsg" class="notice" hidden></div>
+          </form>
         </section>
         <section class="card"><h2 style="margin-bottom:8px">OneShop contact sync</h2><div class="list">
           ${s.oneshopContacts.map((r) => `<div class="item"><span>${chip(r.oneshop_status)}</span><b>${r.n}</b></div>`).join('') || '<p class="muted">No contacts yet.</p>'}
@@ -898,6 +903,20 @@
       } catch (er) { out.className = 'notice error'; out.textContent = er.message; }
       out.hidden = false;
       busy($('#testBtn'), false);
+    };
+    $('#testSms').onsubmit = async (e) => {
+      e.preventDefault();
+      const out = $('#testSmsMsg');
+      busy($('#testSmsBtn'), true, 'Sending…');
+      try {
+        const r = await api('/admin/integrations/test-sms', { method: 'POST', body: { to: $('#testPhone').value } });
+        out.className = r.status === 'failed' ? 'notice error' : 'notice ok';
+        out.textContent = r.status === 'failed' ? `Twilio refused the text: ${r.error}`
+          : r.status === 'logged' ? 'SMS is not set up, so the text was only written to the server log.'
+          : `Sent to ${r.deliveredTo}${r.deliveredTo !== $('#testPhone').value ? ' (test redirect is on)' : ''}. It should arrive within a minute.`;
+      } catch (er) { out.className = 'notice error'; out.textContent = er.message; }
+      out.hidden = false;
+      busy($('#testSmsBtn'), false);
     };
     $('#retry').onclick = async () => { const r = await api('/admin/integrations/retry-failed', { method: 'POST', body: {} }); toast(`Retrying ${r.jobs} jobs and ${r.contacts} contacts`); system(); };
   }

@@ -67,6 +67,17 @@ function createApp() {
   const PUBLIC = path.join(__dirname, '..', 'public');
   const PAGES = path.join(__dirname, '..', 'pages');
   const htmlCache = new Map();
+  // The staff app moved from /admin/ to /login/. Old links (emails already sent, bookmarks, Stripe/Google
+  // returns) keep working: /admin/... redirects to /login/... with the query kept. The #fragment is kept by the browser.
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const q = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+    const old = /^\/admin(\/.*)?$/.exec(req.path);
+    if (old) return res.redirect(302, '/login' + (old[1] || '/') + q);
+    if (req.path === '/login') return res.redirect(302, '/login/' + q);
+    next();
+  });
+
   app.use(async (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     let p;

@@ -12,7 +12,7 @@ Built to the Zawadie **Hostinger Build Stack Standard v1.0**: one Node.js (20/22
 | Payment platform | `src/services/payments.js` – Stripe Connect: each franchise store connects its own Stripe account and parents' payments go straight to it (direct charges, no corporate fee). Stripe Checkout embedded form + verified, idempotent webhooks. Deposit or full payment per store. |
 | RSVP by text and/or email | `src/services/rsvp.js`, `notify.js` – unique link per guest family, invites by SMS and/or email. Guest page: `pages/rsvp.html`. |
 | Notify on **every** RSVP + link to see who has / hasn't replied | `notify.rsvpReceived` sends email and/or text to the organizer with the running tally and a link to `pages/party.html` (live counts, polled every 15 s). |
-| Store owner login: parties, attendance, details | `pages/admin/` + `public/assets/admin.js` – dashboard, calendar, party detail drawer, attendance, staff bookings. Server-side store isolation. |
+| Store owner login: parties, attendance, details | `pages/login/` + `public/assets/admin.js` – dashboard, calendar, party detail drawer, attendance, staff bookings. Server-side store isolation. |
 | Report of parties scheduled | Admin → Reports (by store, by month, RSVP rate, rewards opt-ins, fees) + PDF report (`src/services/report.js`) and CSV export. |
 | OneShop: upload name/email/phone/rewards opt-in from booking & RSVP; track every dollar spent | `src/services/contacts.js` (collection + consent evidence) and `oneshop.js` (customer match/create, rewards enrollment, transaction import, attribution report: party day / 30 / 90 days / all time). See `docs/ONESHOP.md`. |
 
@@ -32,7 +32,7 @@ npm test                    # booking engine / RSVP integration tests (uses the 
 - Parent booking: `/` → pick store → the store's own page `/s/<slug>` → `/book.html`
 - Organizer party page (secret link from confirmation): `/party.html?b=…`
 - Guest RSVP (secret link from invitation): `/rsvp.html?t=…`
-- Staff/corporate: `/admin/`. Roles: **super admin** (`corporate_admin`, the Zawadie team: everything), **store owner / staff** (`store_user`: only the stores linked to them, one or several), **viewer** (`viewer`: sees every store's figures and reports like the super admin, but can't change anything)
+- Staff/corporate: `/login/` (the old `/admin/` address redirects here). Roles: **super admin** (`corporate_admin`, the Zawadie team: everything), **store owner / staff** (`store_user`: only the stores linked to them, one or several), **viewer** (`viewer`: sees every store's figures and reports like the super admin, but can't change anything)
 
 Without SMTP/Twilio credentials, messages are written to the `messages` table with status `logged` and printed to the console, so every flow can be tested without sending anything. `PAYMENTS_MODE=mock` shows a test checkout page; it is refused when `NODE_ENV=production`.
 

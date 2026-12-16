@@ -214,6 +214,24 @@ test('test text: admin can send one, bad numbers and non-admins are refused, no 
   }
 });
 
+test('staff sign-in lives at /login/; the old /admin/ address redirects there and keeps the query', async () => {
+  const base = url.replace(/\/api$/, '');
+  const get = (p) => fetch(base + p, { redirect: 'manual' });
+  const page = await get('/login/');
+  assert.strictEqual(page.status, 200);
+  assert.match(await page.text(), /Store sign in/);
+  assert.strictEqual((await get('/login/reset.html')).status, 200);
+  const slash = await get('/login');
+  assert.strictEqual(slash.status, 302);
+  assert.strictEqual(slash.headers.get('location'), '/login/');
+  for (const [from, to] of [['/admin/', '/login/'], ['/admin', '/login/'], ['/admin/reset.html?t=abc&welcome=1', '/login/reset.html?t=abc&welcome=1']]) {
+    const r = await get(from);
+    assert.strictEqual(r.status, 302, from);
+    assert.strictEqual(r.headers.get('location'), to, from);
+  }
+  assert.strictEqual((await fetch(url + '/admin/dashboard', { redirect: 'manual' })).status, 401, 'the API under /api/admin is unchanged');
+});
+
 test.after(async () => {
   msg.sendEmail = realSendEmail;
   server.closeAllConnections();

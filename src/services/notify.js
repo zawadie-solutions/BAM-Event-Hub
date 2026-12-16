@@ -242,7 +242,7 @@ async function staffAlert({ bookingId, message }) {
   const to = b.store_email || process.env.OPS_ALERT_EMAIL;
   if (!to) { console.warn('[staff-alert]', b.reference, message); return; }
   await msg.sendEmail({ to, bookingId: b.id, purpose: 'staff_alert', subject: `Action needed: booking ${b.reference}`,
-    text: `${message}\n\nBooking ${b.reference} · ${b.child_name} · ${when(b)}\nOrganizer: ${b.organizer_name} ${b.organizer_phone || ''} ${b.organizer_email || ''}\n${config.baseUrl}/admin/#/bookings/${b.id}` });
+    text: `${message}\n\nBooking ${b.reference} · ${b.child_name} · ${when(b)}\nOrganizer: ${b.organizer_name} ${b.organizer_phone || ''} ${b.organizer_email || ''}\n${config.baseUrl}/login/#/bookings/${b.id}` });
 }
 
 module.exports = { bookingConfirmed, invite, rsvpReceived, reminder, thankYou, partyMoved, partyCancelled, staffAlert, shareLink };

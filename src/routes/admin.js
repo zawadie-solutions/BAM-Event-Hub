@@ -44,7 +44,7 @@ r.post('/auth/forgot', resetLimiter, async (req, res) => {
   if (user) {
     const t = u.token();
     await db.query('INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?,?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 60 MINUTE))', [user.id, sha256(t)]);
-    const link = `${config.baseUrl}/admin/reset.html?t=${t}`;
+    const link = `${config.baseUrl}/login/reset.html?t=${t}`;
     const lines = [`Hi ${user.name}, we received a request to reset your ${config.brandName} password.`, 'This link works once and expires in 60 minutes. If you did not ask for this, you can ignore this email.'];
     await require('../services/messaging').sendEmail({
       to: user.email, purpose: 'password_reset', subject: `Reset your ${config.brandName} password`,
@@ -108,7 +108,7 @@ r.get('/admin/google/callback', requireUser, async (req, res) => {
   // Always return to Settings with a readable result instead of a bare JSON error page.
   const fail = (msg) => {
     console.warn(`[gcal] connect failed for user ${req.user.id}: ${msg}`);
-    res.redirect('/admin/#/settings?google=error&msg=' + encodeURIComponent(String(msg).slice(0, 200)));
+    res.redirect('/login/#/settings?google=error&msg=' + encodeURIComponent(String(msg).slice(0, 200)));
   };
   if (req.query.error) return fail(req.query.error === 'access_denied' ? 'Google access was not allowed.' : `Google returned: ${req.query.error}`);
   try {
@@ -125,7 +125,7 @@ r.get('/admin/google/callback', requireUser, async (req, res) => {
     jobs.kick(jobIds);
     gcal.syncAll().catch((e) => console.error('[gcal] sync failed:', e.message)); // busy times block bookings right away
     console.log(`[gcal] store ${s.storeId} connected by user ${req.user.id}; queued ${jobIds.length} upcoming parties`);
-    res.redirect(`/admin/#/settings?store=${s.storeId}&google=connected`);
+    res.redirect(`/login/#/settings?store=${s.storeId}&google=connected`);
   } catch (e) {
     fail(e.message);
   }
@@ -140,9 +140,9 @@ r.get('/admin/stores/:id/payments/return', requireUser, async (req, res) => {
     await payments.refreshStore(id);
     const s = await db.one('SELECT stripe_charges_enabled FROM stores WHERE id=?', [id]);
     await audit({ userId: req.user.id, actor: `user:${req.user.id}`, action: 'payments.onboarding_returned', entity: 'store', entityId: id, details: { charges: !!s.stripe_charges_enabled } });
-    res.redirect(`/admin/#/settings?store=${id}&payments=${s.stripe_charges_enabled ? 'connected' : 'pending'}`);
+    res.redirect(`/login/#/settings?store=${id}&payments=${s.stripe_charges_enabled ? 'connected' : 'pending'}`);
   } catch (e) {
-    res.redirect(`/admin/#/settings?store=${id}&payments=error&msg=${encodeURIComponent(String(e.message).slice(0, 200))}`);
+    res.redirect(`/login/#/settings?store=${id}&payments=error&msg=${encodeURIComponent(String(e.message).slice(0, 200))}`);
   }
 });
 r.get('/admin/stores/:id/payments/onboard', requireUser, async (req, res) => {
@@ -151,7 +151,7 @@ r.get('/admin/stores/:id/payments/onboard', requireUser, async (req, res) => {
   try {
     res.redirect((await payments.onboardingLink(id)).url);
   } catch (e) {
-    res.redirect(`/admin/#/settings?store=${id}&payments=error&msg=${encodeURIComponent(String(e.message).slice(0, 200))}`);
+    res.redirect(`/login/#/settings?store=${id}&payments=error&msg=${encodeURIComponent(String(e.message).slice(0, 200))}`);
   }
 });
 
@@ -727,11 +727,11 @@ async function sendSetupEmail(user, by) {
     await conn.query(`INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?,?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ${SETUP_LINK_HOURS} HOUR))`, [user.id, sha256(t)]);
     await audit({ userId: by.id, actor: `user:${by.id}`, action: 'user.setup_email_sent', entity: 'user', entityId: user.id }, conn);
   });
-  const link = `${config.baseUrl}/admin/reset.html?t=${t}&welcome=1`;
+  const link = `${config.baseUrl}/login/reset.html?t=${t}&welcome=1`;
   const lines = [
     `Hi ${user.name}, ${by.name} has created your ${config.brandName} account.`,
     `Use the button below to choose your password. The link works once and expires in ${SETUP_LINK_HOURS} hours.`,
-    `After that, sign in at ${config.baseUrl}/admin/ with this email address (${user.email}).`,
+    `After that, sign in at ${config.baseUrl}/login/ with this email address (${user.email}).`,
   ];
   try {
     const out = await msg.sendEmail({

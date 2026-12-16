@@ -93,7 +93,7 @@ async function upsertEvent(bookingId) {
       `Expected guests: ${b.expected_guests} · RSVP yes so far: ${cnt}`,
       `Payment: ${b.payment_status}`,
       b.notes ? `Notes: ${b.notes}` : '',
-      `Manage in BAM Events Hub: ${config.baseUrl}/admin/#/bookings/${b.id}`,
+      `Manage in BAM Events Hub: ${config.baseUrl}/login/#/bookings/${b.id}`,
     ].filter(Boolean).join('\n'),
     start: { dateTime: `${b.party_date}T${u.hhmm(b.start_time)}:00`, timeZone: store.timezone },
     end: { dateTime: `${b.party_date}T${u.hhmm(b.end_time)}:00`, timeZone: store.timezone },

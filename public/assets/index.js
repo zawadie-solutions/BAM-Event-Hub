@@ -1,7 +1,7 @@
 (async function () {
   const { api, esc, $ } = BAM;
   const el = $('#storeList');
-  const pin = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z" fill="#e61c3d"/><circle cx="12" cy="10" r="2.6" fill="#fff"/></svg>';
+  const pin = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z" fill="#00a0dd"/><circle cx="12" cy="10" r="2.6" fill="#fff"/></svg>';
   try {
     const stores = await api('/public/stores');
     el.innerHTML = stores.length ? stores.map((s) => `

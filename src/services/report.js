@@ -5,8 +5,8 @@ const PDFDocument = require('pdfkit');
 const config = require('../config');
 
 const C = {
-  navy: '#00395f', ink: '#1c2733', muted: '#5f6b7a', faint: '#9aa4b1', line: '#e3e8ef',
-  band: '#f4f7fb', red: '#e61c3d', yellow: '#ffcf00', green: '#1f8a4c',
+  navy: '#00395f', ink: '#222222', muted: '#5f6b7a', faint: '#9aa4b1', line: '#e3e8ef',
+  band: '#f1fafe', blue: '#00a0dd', yellow: '#ffce02', green: '#1f8a4c',
 };
 const LOGO = path.join(__dirname, '..', '..', 'public', 'assets', 'logo.png');
 const M = 42; // page margin
@@ -37,7 +37,7 @@ function build(data) {
   const at = data.attribution;
 
   // ---------------------------------------------------------------- header
-  doc.rect(0, 0, doc.page.width, 6).fill(C.red);
+  doc.rect(0, 0, doc.page.width, 6).fill(C.blue);
   doc.rect(0, 6, doc.page.width, 3).fill(C.yellow);
   try { doc.image(LOGO, M, 26, { height: 34 }); } catch (_) { /* logo is optional */ }
   doc.fillColor(C.muted).font('Helvetica').fontSize(9)
@@ -147,7 +147,7 @@ function sectionTitle(doc, title) {
   ensureSpace(doc, 70);
   doc.moveDown(0.6);
   const y = doc.y;
-  doc.rect(M, y + 2, 4, 14).fill(C.red);
+  doc.rect(M, y + 2, 4, 14).fill(C.blue);
   doc.fillColor(C.navy).font('Helvetica-Bold').fontSize(13).text(title, M + 12, y, { lineBreak: false });
   doc.y = y + 24; doc.x = M;
 }
@@ -196,7 +196,7 @@ function table(doc, W, cols, rows, { total = null, empty = 'No data.' } = {}) {
         if (!isTotal) {
           const f = Math.max(0, Math.min(1, c.bar(r)));
           doc.roundedRect(x + pad, y + 6, w, 8, 4).fill('#e3e8ef');
-          if (f > 0) doc.roundedRect(x + pad, y + 6, Math.max(8, w * f), 8, 4).fill(C.red);
+          if (f > 0) doc.roundedRect(x + pad, y + 6, Math.max(8, w * f), 8, 4).fill(C.blue);
         }
       } else {
         doc.fillColor(C.ink).font(isTotal || c.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9)

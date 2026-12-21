@@ -218,3 +218,62 @@ test.after(async () => {
   if (users.length) await db.query('DELETE FROM users WHERE id IN (?)', [users]);
   await db.pool.end();
 });
+
+test('a webhook that failed part-way is processed again when Stripe retries it', async (t) => {
+  const ids = await makeStore(connected('acct_store_retry'));
+  const a = await bookings.create(input(ids));
+  const session = 'cs_test_' + crypto.randomBytes(8).toString('hex');
+  await db.query("INSERT INTO payments (booking_id, provider, provider_ref, amount_cents, stripe_account_id, status) VALUES (?, 'stripe', ?, 10000, 'acct_store_retry', 'pending')", [a.bookingId, session]);
+  const event = { id: evtId(), type: 'checkout.session.completed', account: 'acct_store_retry', data: { object: {
+    id: session, payment_status: 'paid', amount_total: 10000, currency: config.payments.currency, payment_intent: 'pi_' + session, metadata: { booking_id: String(a.bookingId) } } } };
+
+  const broken = t.mock.method(bookings, 'markPaid', async () => { throw new Error('database went away'); });
+  await assert.rejects(sendEvent(event), /database went away/);
+  broken.mock.restore();
+
+  assert.deepStrictEqual(await sendEvent(event), { ok: true });
+  assert.strictEqual((await db.one('SELECT status FROM bookings WHERE id=?', [a.bookingId])).status, 'confirmed');
+  assert.strictEqual((await db.one('SELECT error FROM webhook_events WHERE event_id=?', [event.id])).error, null);
+  // Once handled, a further repeat is ignored.
+  assert.deepStrictEqual(await sendEvent(event), { duplicate: true });
+});
+
+test('a new checkout closes the earlier one, so a parent cannot pay twice', async () => {
+  const ids = await makeStore(connected('acct_store_twice'));
+  const r = await bookings.create(input(ids));
+  const sessions = new Map();
+  const fake = { checkout: { sessions: {
+    create: async () => { const id = 'cs_test_' + crypto.randomBytes(8).toString('hex'); sessions.set(id, 'open'); return { id }; },
+    expire: async (id) => { if (sessions.get(id) !== 'open') throw new Error('not open'); sessions.set(id, 'expired'); },
+    retrieve: async (id) => ({ status: sessions.get(id) }),
+  } } };
+  const path = require.resolve('../src/services/payments');
+  const cached = require.cache[path];
+  const real = require.cache[require.resolve('stripe')].exports;
+  delete require.cache[path];
+  require.cache[require.resolve('stripe')].exports = () => fake;
+  Object.assign(config.payments, { mode: 'stripe', stripePublishableKey: 'pk_test_dummy' });
+  try {
+    const fresh = require(path);
+    const start = async () => fresh.startCheckout(await bookings.byManageToken(r.manageToken));
+    const booking = await bookings.byManageToken(r.manageToken);
+    // Two clicks at the same moment still leave only one checkout open.
+    await Promise.all([fresh.startCheckout(booking), fresh.startCheckout(booking)]);
+    await start();
+    assert.deepStrictEqual([...sessions.values()], ['expired', 'expired', 'open']);
+    const rows = await db.query('SELECT status FROM payments WHERE booking_id=? ORDER BY id', [r.bookingId]);
+    assert.deepStrictEqual(rows.map((x) => x.status), ['expired', 'expired', 'pending']);
+    // Stripe's late notice about an old checkout doesn't mark the booking as failed.
+    const [old] = sessions.keys();
+    await sendEvent({ id: evtId(), type: 'checkout.session.expired', account: 'acct_store_twice', data: { object: { id: old, metadata: { booking_id: String(r.bookingId) } } } });
+    assert.strictEqual((await db.one('SELECT payment_status FROM bookings WHERE id=?', [r.bookingId])).payment_status, 'pending');
+    // Already paid, confirmation still on its way: no second checkout.
+    sessions.set([...sessions.keys()][2], 'complete');
+    await assert.rejects(start(), (e) => e.status === 409 && /already being processed/.test(e.message));
+    assert.strictEqual(sessions.size, 3);
+  } finally {
+    config.payments.mode = 'mock';
+    require.cache[require.resolve('stripe')].exports = real;
+    require.cache[path] = cached;
+  }
+});

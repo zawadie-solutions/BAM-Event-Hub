@@ -95,9 +95,46 @@ async function onboardingLink(storeId) {
 // The embedded form needs the publishable key in the browser.
 const formConfigured = () => config.payments.mode === 'mock' || !!config.payments.stripePublishableKey;
 
+// One checkout at a time per booking (the app runs as a single process), so a double click can't
+// open two payment forms.
+const checkoutQueue = new Map();
+function oneAtATime(key, fn) {
+  const run = (checkoutQueue.get(key) || Promise.resolve()).then(fn);
+  const settled = run.catch(() => {}).then(() => { if (checkoutQueue.get(key) === settled) checkoutQueue.delete(key); });
+  checkoutQueue.set(key, settled);
+  return run;
+}
+
+// Closes this booking's earlier unpaid checkouts, so an old tab can't be paid as well as the new one.
+// Stops if one of them was already paid and Stripe's confirmation hasn't arrived yet.
+async function closeOpenCheckouts(bookingId) {
+  const open = await db.query("SELECT provider_ref, stripe_account_id FROM payments WHERE booking_id=? AND provider='stripe' AND status='pending'", [bookingId]);
+  for (const p of open) {
+    const opts = p.stripe_account_id ? { stripeAccount: p.stripe_account_id } : undefined;
+    try {
+      await client().checkout.sessions.expire(p.provider_ref, {}, opts);
+    } catch (_) {
+      // Only an open session can be expired: find out why this one couldn't be.
+      let session = null;
+      try { session = await client().checkout.sessions.retrieve(p.provider_ref, {}, opts); }
+      catch (e) {
+        // Not reachable with today's keys (the store was relinked, or test keys were swapped for live).
+        if (!['resource_missing', 'account_invalid'].includes(e.code)) throw e;
+      }
+      if (session && session.status === 'complete') throw err(409, 'Your payment is already being processed. Please check your party page in a few minutes.');
+      if (session && session.status !== 'expired') throw err(409, "We couldn't restart the payment. Please try again in a moment.");
+    }
+    await db.query("UPDATE payments SET status='expired' WHERE provider='stripe' AND provider_ref=? AND status='pending'", [p.provider_ref]);
+  }
+}
+
 // Starts a payment for a booking: the deposit/full amount for a new booking (hold), or the
 // remaining balance of a confirmed party (also after the party, if something is still owed).
-async function startCheckout(booking) {
+function startCheckout(booking) {
+  return oneAtATime(booking.id, () => openCheckout(booking));
+}
+
+async function openCheckout(booking) {
   const isBalance = ['confirmed', 'completed'].includes(booking.status);
   const amount = isBalance ? booking.total_cents - booking.paid_cents : booking.due_now_cents;
   if (amount <= 0) throw err(409, 'Nothing left to pay for this party');
@@ -116,6 +153,11 @@ async function startCheckout(booking) {
       [booking.id, 'mock', ref, amount, store.stripe_account_id]);
     return { url: `${config.baseUrl}/pay-mock.html?b=${booking.manage_token}&p=${encodeURIComponent(ref)}` };
   }
+  await closeOpenCheckouts(booking.id);
+  // A payment may have been confirmed since this booking was loaded: don't charge the old amount.
+  const latest = await db.one('SELECT paid_cents FROM bookings WHERE id=?', [booking.id]);
+  if (latest.paid_cents !== booking.paid_cents) throw err(409, 'A payment was just received. Please refresh your party page.');
+
   const s = client();
   const metadata = { booking_id: String(booking.id), reference: booking.reference, store_id: String(store.id) };
   const session = await s.checkout.sessions.create({
@@ -188,7 +230,12 @@ async function handleStripeWebhook(rawBody, signature, { connect = false } = {})
     'INSERT IGNORE INTO webhook_events (provider, event_id, event_type, payload) VALUES (?,?,?,?)',
     ['stripe', event.id, event.type, rawBody.toString('utf8')]
   );
-  if (ins.affectedRows === 0) return { duplicate: true };
+  // A repeat is skipped only once the event was fully handled. If handling failed part-way,
+  // Stripe's retry runs it again (every step below is safe to repeat).
+  if (ins.affectedRows === 0) {
+    const seen = await db.one('SELECT processed_at FROM webhook_events WHERE provider=? AND event_id=?', ['stripe', event.id]);
+    if (seen.processed_at) return { duplicate: true };
+  }
 
   try {
     const obj = event.data.object;
@@ -219,7 +266,9 @@ async function handleStripeWebhook(rawBody, signature, { connect = false } = {})
       }
     } else if (event.type === 'checkout.session.expired' || event.type === 'checkout.session.async_payment_failed') {
       await db.query("UPDATE payments SET status=IF(?='checkout.session.expired','expired','failed') WHERE provider='stripe' AND provider_ref=?", [event.type, obj.id]);
-      await db.query("UPDATE bookings SET payment_status='failed' WHERE id=? AND status IN ('hold','pending_payment')", [Number(obj.metadata?.booking_id) || 0]);
+      // An old checkout closing doesn't mean the payment failed if a newer one is waiting.
+      await db.query(`UPDATE bookings SET payment_status='failed' WHERE id=? AND status IN ('hold','pending_payment')
+        AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.booking_id=bookings.id AND p.status='pending')`, [Number(obj.metadata?.booking_id) || 0]);
     } else if (event.type === 'charge.refunded') {
       // Store owners refund from their own Stripe dashboard; this keeps the party's balance right.
       const pay = await db.one("SELECT * FROM payments WHERE provider='stripe' AND provider_payment_id=?", [obj.payment_intent]);
@@ -240,7 +289,7 @@ async function handleStripeWebhook(rawBody, signature, { connect = false } = {})
       await db.query('UPDATE stores SET stripe_charges_enabled=0, stripe_payouts_enabled=0 WHERE stripe_account_id=?', [account]);
       await audit({ actor: 'webhook', action: 'payments.account_disconnected', entity: 'store', details: { account } });
     }
-    await db.query('UPDATE webhook_events SET processed_at=UTC_TIMESTAMP() WHERE provider=? AND event_id=?', ['stripe', event.id]);
+    await db.query('UPDATE webhook_events SET processed_at=UTC_TIMESTAMP(), error=NULL WHERE provider=? AND event_id=?', ['stripe', event.id]);
   } catch (e) {
     await db.query('UPDATE webhook_events SET error=? WHERE provider=? AND event_id=?', [String(e.message).slice(0, 500), 'stripe', event.id]);
     throw e; // 500 => Stripe retries; the event row lets us reconcile
